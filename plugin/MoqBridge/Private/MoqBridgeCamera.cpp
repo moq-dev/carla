@@ -227,9 +227,9 @@ namespace
     }
 
     /// Close before freeing: the bridge returns once its encoders are done
-    /// with every slot. A copy submitted but never handed over (a failed submit) is
-    /// waited for through its own timeline, or through the device when even
-    /// its signal failed.
+    /// with every slot. Each slot's last copy, which may be one no encoder
+    /// took, is then waited for through its own timeline, or through the
+    /// device when even its signal failed.
     ~FMoqBridgeCamera() override
     {
       check(IsInGameThread());
