@@ -88,7 +88,11 @@ The GPU video bridge is three pieces on the same revisions:
   `-moq-bridge-socket=`, allocates exportable slots on it, and records each
   copy into Unreal's active command buffer, restoring the render target's
   tracked layout, followed by an empty submission that signals the slot's
-  timeline. It loads `libcarla_bridge.so` from beside the executable.
+  timeline. The copy releases the slot to `VK_QUEUE_FAMILY_EXTERNAL` for the
+  encoder. Before reusing a slot, the plugin submits a prerecorded reacquire
+  that waits on the slot's timeline for the value the bridge names: the
+  encoder's completion, or the plugin's own last copy when the bridge skipped
+  it. It loads `libcarla_bridge.so` from beside the executable.
 - `patches/engine-timeline-semaphore.patch` (engine): chains the
   timeline-semaphore feature into `FVulkanDevice::CreateDevice` when its
   extension is enabled, which no plugin hook reaches.
