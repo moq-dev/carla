@@ -16,7 +16,7 @@ set -euo pipefail
 # patches, the plugin, and its header from it.
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # A moq checkout, mounted read-only into the bridge build: the bridge crate
-# (demo/carla/bridge) is a member of moq's Cargo workspace.
+# (demo/carla/bridge) is a Cargo workspace of its own inside it.
 moq="$(cd "${1:?usage: build.sh <moq checkout>}" && pwd)"
 
 # The plugin compiles against this repository's copy of the bridge's C header,
@@ -63,7 +63,7 @@ podman run --rm --name moq-carla-bridge-build \
     -e CARGO_HOME=/work/bridge/cargo -e CARGO_TARGET_DIR=/work/bridge/target \
     -e RUSTUP_TOOLCHAIN=1.98.0 -e CARGO_BUILD_JOBS="$ninja_jobs" \
     -v "$work:/work" -v "$moq:/moq:ro" -w /moq \
-    "$rust" nice -n 19 cargo build --locked --release -p moq-carla-bridge 2>&1 | tee "$log" >&2
+    "$rust" nice -n 19 cargo build --locked --release --manifest-path demo/carla/bridge/Cargo.toml 2>&1 | tee "$log" >&2
 cp "$work/bridge/target/release/libcarla_bridge.so" "$work/out/"
 
 echo "build: compiling CARLA, log in $log" >&2

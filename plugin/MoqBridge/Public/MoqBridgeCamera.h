@@ -25,9 +25,9 @@ public:
       const UTextureRenderTarget2D &Target,
       FString &OutError);
 
-  /// Closes the source, which waits until the GPU is done with every slot,
-  /// then frees them. Game thread, with no capture pending: flush rendering
-  /// commands before dropping the last reference.
+  /// Closes the source, which waits for the encoders, then waits for each
+  /// slot's last copy and frees them. Game thread, with no capture pending:
+  /// flush rendering commands before dropping the last reference.
   virtual ~IMoqBridgeCamera() = default;
 
   /// Whether the bridge wants this camera's pictures now: render only if so.

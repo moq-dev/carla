@@ -140,12 +140,38 @@ namespace
     VkImage Image = VK_NULL_HANDLE;
     VkDeviceMemory Memory = VK_NULL_HANDLE;
     VkSemaphore Timeline = VK_NULL_HANDLE;
+    /// Recorded once: the image's acquire from VK_QUEUE_FAMILY_EXTERNAL,
+    /// submitted behind a wait on the timeline before every reuse.
+    VkCommandBuffer Reacquire = VK_NULL_HANDLE;
     /// The last value a submission signals, which teardown waits for.
     uint64_t Signaled = 0;
-    /// Whether the image holds a picture, so is in GENERAL rather than
-    /// UNDEFINED. Only the RHI thread touches it.
-    bool bWritten = false;
   };
+
+  /// A barrier over the whole color subresource.
+  VkImageMemoryBarrier ImageBarrier(VkImage Image, VkImageLayout From, VkImageLayout To, VkAccessFlags Src, VkAccessFlags Dst)
+  {
+    VkImageMemoryBarrier Out;
+    ZeroVulkanStruct(Out, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
+    Out.oldLayout = From;
+    Out.newLayout = To;
+    Out.srcAccessMask = Src;
+    Out.dstAccessMask = Dst;
+    Out.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    Out.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    Out.image = Image;
+    Out.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+    return Out;
+  }
+
+  /// The image changing hands between this queue family and the encoder's,
+  /// in GENERAL on both sides, as the bridge's encoders expect.
+  VkImageMemoryBarrier Ownership(VkImage Image, uint32 From, uint32 To, VkAccessFlags Src, VkAccessFlags Dst)
+  {
+    VkImageMemoryBarrier Out = ImageBarrier(Image, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL, Src, Dst);
+    Out.srcQueueFamilyIndex = From;
+    Out.dstQueueFamilyIndex = To;
+    return Out;
+  }
 
   class FMoqBridgeCamera final
       : public IMoqBridgeCamera,
@@ -159,6 +185,14 @@ namespace
       Device = GVulkanRHI->GetDevice();
       const VkDevice Handle = Device->GetInstanceHandle();
       if (!DeviceApi.Load(Handle, OutError))
+      {
+        return false;
+      }
+      Family = Device->GetGraphicsQueue()->GetFamilyIndex();
+      VkCommandPoolCreateInfo PoolInfo;
+      ZeroVulkanStruct(PoolInfo, VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO);
+      PoolInfo.queueFamilyIndex = Family;
+      if (!Check(VulkanRHI::vkCreateCommandPool(Handle, &PoolInfo, nullptr, &Pool), TEXT("create the command pool"), OutError))
       {
         return false;
       }
@@ -193,9 +227,9 @@ namespace
     }
 
     /// Close before freeing: the bridge returns once its encoders are done
-    /// with every slot. A copy submitted but never handed over (a failed submit) is
-    /// waited for through its own timeline, or through the device when even
-    /// its signal failed.
+    /// with every slot. Each slot's last copy, which may be one no encoder
+    /// took, is then waited for through its own timeline, or through the
+    /// device when even its signal failed.
     ~FMoqBridgeCamera() override
     {
       check(IsInGameThread());
@@ -222,6 +256,7 @@ namespace
           Wait.semaphoreCount = 1;
           Wait.pSemaphores = &Slot.Timeline;
           Wait.pValues = &Slot.Signaled;
+          // Also covers the slot's reacquire, submitted before the copy.
           const VkResult Result = DeviceApi.WaitSemaphores(Handle, &Wait, UINT64_MAX);
           if (Result != VK_SUCCESS)
           {
@@ -241,6 +276,11 @@ namespace
         {
           VulkanRHI::vkFreeMemory(Handle, Slot.Memory, nullptr);
         }
+      }
+      if (Pool != VK_NULL_HANDLE)
+      {
+        // Frees every slot's reacquire.
+        VulkanRHI::vkDestroyCommandPool(Handle, Pool, nullptr);
       }
     }
 
@@ -387,7 +427,31 @@ namespace
         OutError = FString::Printf(TEXT("import: %s"), *Api.LastError());
         return false;
       }
-      return true;
+
+      // Recorded once and resubmitted for every reuse, possibly while an
+      // earlier submission of it is still pending, so simultaneous use.
+      VkCommandBufferAllocateInfo Allocate;
+      ZeroVulkanStruct(Allocate, VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO);
+      Allocate.commandPool = Pool;
+      Allocate.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+      Allocate.commandBufferCount = 1;
+      if (!Check(VulkanRHI::vkAllocateCommandBuffers(Handle, &Allocate, &Slot.Reacquire), TEXT("allocate the reacquire"), OutError))
+      {
+        return false;
+      }
+      VkCommandBufferBeginInfo Begin;
+      ZeroVulkanStruct(Begin, VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO);
+      Begin.flags = VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT;
+      if (!Check(VulkanRHI::vkBeginCommandBuffer(Slot.Reacquire, &Begin), TEXT("begin the reacquire"), OutError))
+      {
+        return false;
+      }
+      const VkImageMemoryBarrier Acquire = Ownership(
+          Slot.Image, VK_QUEUE_FAMILY_EXTERNAL, Family, 0, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT);
+      VulkanRHI::vkCmdPipelineBarrier(
+          Slot.Reacquire, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+          0, nullptr, 0, nullptr, 1, &Acquire);
+      return Check(VulkanRHI::vkEndCommandBuffer(Slot.Reacquire), TEXT("record the reacquire"), OutError);
     }
 
     static bool Check(VkResult Result, const TCHAR *What, FString &OutError)
@@ -408,20 +472,21 @@ namespace
       {
         return;
       }
-      uint32 Index = 0;
-      uint64_t Ready = 0;
-      const int Acquired = Api.Acquire(Source, &Index, &Ready);
-      if (Acquired < 0)
+      CarlaBridgeAcquired Acquired;
+      const int Result = Api.Acquire(Source, &Acquired);
+      if (Result < 0)
       {
         Fail(FString::Printf(TEXT("acquire: %s"), *Api.LastError()));
         return;
       }
-      if (Acquired == 0)
+      if (Result == 0)
       {
         // Every slot is still being encoded: drop this picture.
         return;
       }
+      const uint32 Index = Acquired.slot;
       FSlot &Slot = Slots[Index];
+      const bool bFresh = Acquired.previous == CARLA_BRIDGE_SLOT_FRESH;
 
       FVulkanCommandListContextImmediate &Context = Device->GetImmediateContext();
       FVulkanCommandBufferManager *Manager = Context.GetCommandBufferManager();
@@ -443,31 +508,45 @@ namespace
         return;
       }
       const VkImageLayout Layout = Tracked->MainLayout;
+      const VkQueue Queue = Device->GetGraphicsQueue()->GetHandle();
 
-      VkImageSubresourceRange Range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-      auto Barrier = [&Range](VkImage Image, VkImageLayout From, VkImageLayout To, VkAccessFlags Src, VkAccessFlags Dst)
+      if (!bFresh)
       {
-        VkImageMemoryBarrier Out;
-        ZeroVulkanStruct(Out, VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER);
-        Out.oldLayout = From;
-        Out.newLayout = To;
-        Out.srcAccessMask = Src;
-        Out.dstAccessMask = Dst;
-        Out.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        Out.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-        Out.image = Image;
-        Out.subresourceRange = Range;
-        return Out;
-      };
+        // The encoder's completion, or this camera's own last copy when the
+        // bridge skipped it, before the image comes back to this queue. It is
+        // submitted ahead of Unreal's active command buffer, which holds the
+        // capture and gets the copy below, and touches only the slot.
+        VkTimelineSemaphoreSubmitInfoKHR Wait;
+        ZeroVulkanStruct(Wait, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR);
+        Wait.waitSemaphoreValueCount = 1;
+        Wait.pWaitSemaphoreValues = &Acquired.wait;
+        const VkPipelineStageFlags Stage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        VkSubmitInfo Reacquire;
+        ZeroVulkanStruct(Reacquire, VK_STRUCTURE_TYPE_SUBMIT_INFO);
+        Reacquire.pNext = &Wait;
+        Reacquire.waitSemaphoreCount = 1;
+        Reacquire.pWaitSemaphores = &Slot.Timeline;
+        Reacquire.pWaitDstStageMask = &Stage;
+        Reacquire.commandBufferCount = 1;
+        Reacquire.pCommandBuffers = &Slot.Reacquire;
+        const VkResult Submitted = VulkanRHI::vkQueueSubmit(Queue, 1, &Reacquire, VK_NULL_HANDLE);
+        if (Submitted != VK_SUCCESS)
+        {
+          // A failed submission queues nothing.
+          Abandon(Index, FString::Printf(TEXT("reacquire the slot: VkResult %d"), int32(Submitted)));
+          return;
+        }
+      }
+
       const VkCommandBuffer Commands = CmdBuffer->GetHandle();
       // After every earlier use of both images on this queue: the capture
-      // that wrote the target, and the last copy into the slot.
+      // that wrote the target, and the slot's reacquire.
       const VkImageMemoryBarrier Before[] = {
-          Barrier(Target, Layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                  VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
-          Barrier(Slot.Image, Slot.bWritten ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
-                  VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                  VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT),
+          ImageBarrier(Target, Layout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                       VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT),
+          ImageBarrier(Slot.Image, bFresh ? VK_IMAGE_LAYOUT_UNDEFINED : VK_IMAGE_LAYOUT_GENERAL,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_WRITE_BIT),
       };
       VulkanRHI::vkCmdPipelineBarrier(
           Commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0,
@@ -484,15 +563,21 @@ namespace
       // The slot is left in GENERAL for the encoder; the target goes back to its
       // tracked layout for whatever Unreal does with it next.
       const VkImageMemoryBarrier After[] = {
-          Barrier(Target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, Layout,
-                  0, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
-          Barrier(Slot.Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                  VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT),
+          ImageBarrier(Target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, Layout,
+                       0, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT),
+          ImageBarrier(Slot.Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
+                       VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT),
       };
       VulkanRHI::vkCmdPipelineBarrier(
           Commands, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
           0, nullptr, 0, nullptr, UE_ARRAY_COUNT(After), After);
-      Slot.bWritten = true;
+      // Then hand it to the encoder's queue family, whatever device it
+      // imports on.
+      const VkImageMemoryBarrier Release = Ownership(
+          Slot.Image, Family, VK_QUEUE_FAMILY_EXTERNAL, VK_ACCESS_TRANSFER_WRITE_BIT, 0);
+      VulkanRHI::vkCmdPipelineBarrier(
+          Commands, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0,
+          0, nullptr, 0, nullptr, 1, &Release);
 
       // Unreal's submission cannot signal a timeline value, so an empty one
       // follows it on the same queue: a signal covers every command submitted
@@ -502,23 +587,23 @@ namespace
       VkTimelineSemaphoreSubmitInfoKHR Timeline;
       ZeroVulkanStruct(Timeline, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR);
       Timeline.signalSemaphoreValueCount = 1;
-      Timeline.pSignalSemaphoreValues = &Ready;
+      Timeline.pSignalSemaphoreValues = &Acquired.ready;
       VkSubmitInfo Submit;
       ZeroVulkanStruct(Submit, VK_STRUCTURE_TYPE_SUBMIT_INFO);
       Submit.pNext = &Timeline;
       Submit.signalSemaphoreCount = 1;
       Submit.pSignalSemaphores = &Slot.Timeline;
-      const VkResult Result = VulkanRHI::vkQueueSubmit(
-          Device->GetGraphicsQueue()->GetHandle(), 1, &Submit, VK_NULL_HANDLE);
-      if (Result != VK_SUCCESS)
+      const VkResult Signaled = VulkanRHI::vkQueueSubmit(Queue, 1, &Submit, VK_NULL_HANDLE);
+      if (Signaled != VK_SUCCESS)
       {
         // The copy is already on the queue with no timeline value to wait
-        // for, so teardown waits for the whole device instead.
+        // for, so teardown waits for the whole device instead. Part of the
+        // slot's sequence is queued, so it cannot go back to the bridge.
         bUnsignaledCopy = true;
-        Abandon(Index, FString::Printf(TEXT("signal the slot: VkResult %d"), int32(Result)));
+        Fail(FString::Printf(TEXT("signal the slot: VkResult %d"), int32(Signaled)));
         return;
       }
-      Slot.Signaled = Ready;
+      Slot.Signaled = Acquired.ready;
 
       if (Api.Submit(Source, Index, Frame, TimestampUs) != 0)
       {
@@ -526,7 +611,7 @@ namespace
       }
     }
 
-    /// Hand an acquired slot back unused, then stop.
+    /// Hand an acquired slot with nothing queued for it back, then stop.
     void Abandon(uint32 Index, const FString &Why)
     {
       if (Api.Cancel(Source, Index) != 0)
@@ -559,6 +644,10 @@ namespace
     const FApi &Api;
     FDeviceApi DeviceApi;
     FVulkanDevice *Device = nullptr;
+    /// Unreal's graphics queue family, which records and submits every copy.
+    uint32 Family = 0;
+    /// Holds every slot's reacquire. Only Init and the destructor touch it.
+    VkCommandPool Pool = VK_NULL_HANDLE;
     CarlaBridgeSource *Source = nullptr;
     TArray<FSlot> Slots;
     std::atomic<bool> bFailed{false};
