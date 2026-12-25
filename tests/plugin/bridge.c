@@ -6,6 +6,11 @@
 #include "carla_bridge.h"
 #include "bridge_model.h"
 
+uint32_t carla_bridge_abi_version(void)
+{
+	return model_abi_version();
+}
+
 CarlaBridgeSource *carla_bridge_source_open(const char *socket, const char *stream, const uint8_t *device_uuid,
 					    const uint8_t *driver_uuid, uint32_t width, uint32_t height, uint32_t channels,
 					    uint32_t slots)

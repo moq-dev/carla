@@ -28,7 +28,7 @@ symbols=()
 for symbol in open import wanted acquire submit cancel fail close; do
     symbols+=("carla_bridge_source_$symbol")
 done
-for symbol in "${symbols[@]}" carla_bridge_error; do
+for symbol in "${symbols[@]}" carla_bridge_abi_version carla_bridge_error; do
     "$cc" -std=c11 "${warnings[@]}" -shared -fPIC -I"$here/include" "-D$symbol=missing" \
         -o "$tmp/without_$symbol.so" "$tests/bridge.c"
 done

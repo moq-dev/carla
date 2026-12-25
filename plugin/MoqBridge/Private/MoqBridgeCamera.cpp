@@ -90,18 +90,40 @@ namespace
       {
         Error = FString::Printf(TEXT("load %s: %s"), *Path, UTF8_TO_TCHAR(dlerror()));
       }
-      else if (
-          !Resolve(Library, "carla_bridge_source_open", Api.Open, Error) ||
-          !Resolve(Library, "carla_bridge_source_import", Api.Import, Error) ||
-          !Resolve(Library, "carla_bridge_source_wanted", Api.Wanted, Error) ||
-          !Resolve(Library, "carla_bridge_source_acquire", Api.Acquire, Error) ||
-          !Resolve(Library, "carla_bridge_source_submit", Api.Submit, Error) ||
-          !Resolve(Library, "carla_bridge_source_cancel", Api.Cancel, Error) ||
-          !Resolve(Library, "carla_bridge_source_fail", Api.Fail, Error) ||
-          !Resolve(Library, "carla_bridge_source_close", Api.Close, Error) ||
-          !Resolve(Library, "carla_bridge_error", Api.Error, Error))
+      else
       {
-        Error = FString::Printf(TEXT("%s: %s"), *Path, *Error);
+        decltype(&carla_bridge_abi_version) AbiVersion = nullptr;
+        if (!Resolve(Library, "carla_bridge_abi_version", AbiVersion, Error))
+        {
+          Error = FString::Printf(TEXT("%s: %s"), *Path, *Error);
+        }
+        else
+        {
+          const uint32_t Version = AbiVersion();
+          if (Version != CARLA_BRIDGE_ABI_VERSION)
+          {
+            Error = FString::Printf(
+                TEXT("%s: bridge ABI version %u, plugin expects %u"), *Path, Version, CARLA_BRIDGE_ABI_VERSION);
+          }
+          else if (
+              !Resolve(Library, "carla_bridge_source_open", Api.Open, Error) ||
+              !Resolve(Library, "carla_bridge_source_import", Api.Import, Error) ||
+              !Resolve(Library, "carla_bridge_source_wanted", Api.Wanted, Error) ||
+              !Resolve(Library, "carla_bridge_source_acquire", Api.Acquire, Error) ||
+              !Resolve(Library, "carla_bridge_source_submit", Api.Submit, Error) ||
+              !Resolve(Library, "carla_bridge_source_cancel", Api.Cancel, Error) ||
+              !Resolve(Library, "carla_bridge_source_fail", Api.Fail, Error) ||
+              !Resolve(Library, "carla_bridge_source_close", Api.Close, Error) ||
+              !Resolve(Library, "carla_bridge_error", Api.Error, Error))
+          {
+            Error = FString::Printf(TEXT("%s: %s"), *Path, *Error);
+          }
+        }
+        if (!Error.IsEmpty())
+        {
+          Api = FApi{};
+          dlclose(Library);
+        }
       }
     }
     if (!Error.IsEmpty())
