@@ -233,7 +233,12 @@ namespace
     CommandLine("-moq-bridge-socket=/run/moq/bridge.sock -moq-bridge-library=" + Path);
     const std::string Why = Path + ": the bridge library has no " + Symbol;
     EXPECT_REFUSED(Rig, Why);
-    EXPECT(dlopen(Path.c_str(), RTLD_NOLOAD) == nullptr);
+    void *StillLoaded = dlopen(Path.c_str(), RTLD_NOLOAD | RTLD_NOW);
+    EXPECT(StillLoaded == nullptr);
+    if (StillLoaded != nullptr)
+    {
+      dlclose(StillLoaded);
+    }
     EXPECT_REFUSED(Rig, Why);
   }
 #define WITHOUT(Symbol) \
@@ -258,11 +263,19 @@ namespace
     const std::string Why = Path + ": bridge ABI version " + std::to_string(Other) + ", plugin expects " +
                             std::to_string(CARLA_BRIDGE_ABI_VERSION);
     EXPECT_REFUSED(Rig, Why);
-    EXPECT(dlopen(Path.c_str(), RTLD_NOLOAD) == nullptr);
+    if (void *StillLoaded = dlopen(Path.c_str(), RTLD_NOLOAD | RTLD_NOW))
+    {
+      EXPECT(false);
+      dlclose(StillLoaded);
+    }
     // Later attempts reuse the cached error without reopening the library.
     Rig.Bridge.AbiVersion = CARLA_BRIDGE_ABI_VERSION;
     EXPECT_REFUSED(Rig, Why);
-    EXPECT(dlopen(Path.c_str(), RTLD_NOLOAD) == nullptr);
+    if (void *StillLoaded = dlopen(Path.c_str(), RTLD_NOLOAD | RTLD_NOW))
+    {
+      EXPECT(false);
+      dlclose(StillLoaded);
+    }
   }
 
   // Open
