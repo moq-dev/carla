@@ -18,3 +18,5 @@ jobs:
       - run: shellcheck ./*.sh
       - run: ./sources.test.sh
       - run: ./preflight.test.sh
+      - run: ./patches.test.sh
+      - run: ./plugin.test.sh
