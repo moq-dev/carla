@@ -85,6 +85,11 @@ namespace
   }
 }
 
+uint32_t model_abi_version(void)
+{
+  return GBridge->AbiVersion;
+}
+
 CarlaBridgeSource *model_open(const char *socket, const char *stream, const uint8_t *device_uuid,
                               const uint8_t *driver_uuid, uint32_t width, uint32_t height, uint32_t channels,
                               uint32_t slots)

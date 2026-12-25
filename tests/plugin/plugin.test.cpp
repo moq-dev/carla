@@ -18,6 +18,7 @@
 #include "gpu.h"
 
 #include <cstdio>
+#include <dlfcn.h>
 #include <memory>
 #include <random>
 #include <sys/wait.h>
@@ -232,10 +233,17 @@ namespace
     CommandLine("-moq-bridge-socket=/run/moq/bridge.sock -moq-bridge-library=" + Path);
     const std::string Why = Path + ": the bridge library has no " + Symbol;
     EXPECT_REFUSED(Rig, Why);
+    void *StillLoaded = dlopen(Path.c_str(), RTLD_NOLOAD | RTLD_NOW);
+    EXPECT(StillLoaded == nullptr);
+    if (StillLoaded != nullptr)
+    {
+      dlclose(StillLoaded);
+    }
     EXPECT_REFUSED(Rig, Why);
   }
 #define WITHOUT(Symbol) \
   const Register Without_##Symbol("RefusesALibraryWithout_" #Symbol, [] { RefusesALibraryWithout(#Symbol); })
+  WITHOUT(carla_bridge_abi_version);
   WITHOUT(carla_bridge_source_open);
   WITHOUT(carla_bridge_source_import);
   WITHOUT(carla_bridge_source_wanted);
@@ -245,6 +253,30 @@ namespace
   WITHOUT(carla_bridge_source_fail);
   WITHOUT(carla_bridge_source_close);
   WITHOUT(carla_bridge_error);
+
+  TEST(RefusesAnIncompatibleAbiVersion)
+  {
+    Rig Rig;
+    const uint32_t Other = CARLA_BRIDGE_ABI_VERSION + 1u;
+    Rig.Bridge.AbiVersion = Other;
+    const std::string Path = Libraries + "/libcarla_bridge.so";
+    const std::string Why = Path + ": bridge ABI version " + std::to_string(Other) + ", plugin expects " +
+                            std::to_string(CARLA_BRIDGE_ABI_VERSION);
+    EXPECT_REFUSED(Rig, Why);
+    if (void *StillLoaded = dlopen(Path.c_str(), RTLD_NOLOAD | RTLD_NOW))
+    {
+      EXPECT(false);
+      dlclose(StillLoaded);
+    }
+    // Later attempts reuse the cached error without reopening the library.
+    Rig.Bridge.AbiVersion = CARLA_BRIDGE_ABI_VERSION;
+    EXPECT_REFUSED(Rig, Why);
+    if (void *StillLoaded = dlopen(Path.c_str(), RTLD_NOLOAD | RTLD_NOW))
+    {
+      EXPECT(false);
+      dlclose(StillLoaded);
+    }
+  }
 
   // Open
 

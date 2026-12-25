@@ -71,6 +71,7 @@ struct Bridge
     Skipping,
   } Policy = Encoding;
   bool Wanted = true;
+  uint32_t AbiVersion = CARLA_BRIDGE_ABI_VERSION;
   /// Corrupts what an acquire returns, as a broken library would.
   std::function<void(CarlaBridgeAcquired &)> Tamper;
 
