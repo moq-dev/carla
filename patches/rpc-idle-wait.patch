@@ -1,8 +1,8 @@
 diff --git a/LibCarla/source/carla/rpc/Server.h b/LibCarla/source/carla/rpc/Server.h
-index 69dc6f8..f6fab6d 100644
+index 69dc6f8..a9e9471 100644
 --- a/LibCarla/source/carla/rpc/Server.h
 +++ b/LibCarla/source/carla/rpc/Server.h
-@@ -11,6 +11,7 @@
+@@ -11,11 +11,13 @@
  #include "carla/rpc/Metadata.h"
  #include "carla/rpc/Response.h"
  
@@ -10,21 +10,36 @@ index 69dc6f8..f6fab6d 100644
  #include <boost/asio/io_context.hpp>
  #include <boost/asio/post.hpp>
  
-@@ -56,6 +57,9 @@ namespace rpc {
+ #include <rpc/server.h>
+ 
++#include <chrono>
+ #include <future>
+ 
+ namespace carla {
+@@ -56,8 +58,17 @@ namespace rpc {
        TRACE_CPUPROFILER_EVENT_SCOPE_STR(__FUNCTION__);
        #include <compiler/disable-ue4-macros.h>
        #endif // LIBCARLA_INCLUDED_FROM_UE4
-+      // Keep the slice waiting for posted RPCs when its queue is empty.
-+      // Otherwise the synchronous engine tick loop busy-spins between cues.
++      // Sleep until the first RPC arrives, or the slice ends: without the guard
++      // an empty queue returns at once and the synchronous engine tick loop
++      // busy-spins between cues.
++      const auto deadline = std::chrono::steady_clock::now() + duration.to_chrono();
 +      auto work = boost::asio::make_work_guard(_sync_io_context);
        _sync_io_context.reset();
-       _sync_io_context.run_for(duration.to_chrono());
+-      _sync_io_context.run_for(duration.to_chrono());
++      _sync_io_context.run_one_until(deadline);
++      // Then drain what else is queued without sleeping again, so a tick cue
++      // starts its frame now. The deadline still bounds a flood of RPCs.
++      work.reset();
++      _sync_io_context.run_until(deadline);
      }
+ 
+     /// @warning does not stop the game thread.
 diff --git a/LibCarla/source/test/client/test_rpc.cpp b/LibCarla/source/test/client/test_rpc.cpp
-index e007611..480e20c 100644
+index e007611..1f00bd3 100644
 --- a/LibCarla/source/test/client/test_rpc.cpp
 +++ b/LibCarla/source/test/client/test_rpc.cpp
-@@ -62,3 +62,13 @@ TEST(rpc, server_bind_sync_run_on_game_thread) {
+@@ -62,3 +62,69 @@ TEST(rpc, server_bind_sync_run_on_game_thread) {
    std::cout << "game thread: run " << i << " slices.\n";
    ASSERT_TRUE(done);
  }
@@ -37,4 +52,60 @@ index e007611..480e20c 100644
 +    // A generous lower bound separates waiting from an empty-queue return.
 +    EXPECT_GE(std::chrono::steady_clock::now() - start, 10ms);
 +  }
++}
++
++TEST(rpc, sync_slice_wakes_for_rpc) {
++  const uint16_t port = (TESTING_PORT != 0u ? TESTING_PORT : 2017u);
++
++  Server server(port);
++
++  std::atomic_bool called{false};
++  server.BindSync("wake", [&]() { called = true; return true; });
++  server.AsyncRun(1u);
++
++  carla::ThreadGroup threads;
++  threads.CreateThread([&]() {
++    Client client("localhost", port);
++    EXPECT_TRUE(client.call("wake").as<bool>());
++  });
++
++  // Far longer than connecting and calling takes, so only a slice that waits
++  // out its budget after the RPC gets near it.
++  const auto start = std::chrono::steady_clock::now();
++  server.SyncRunFor(10s);
++  EXPECT_LT(std::chrono::steady_clock::now() - start, 5s);
++  EXPECT_TRUE(called);
++
++  // Answer the client even if the slice missed it, so a failure does not hang.
++  while (!called) {
++    server.SyncRunFor(1ms);
++  }
++}
++
++TEST(rpc, sync_slice_bounds_queued_work) {
++  constexpr auto CALLS = 100u;
++  const uint16_t port = (TESTING_PORT != 0u ? TESTING_PORT : 2017u);
++
++  Server server(port);
++
++  auto handled = 0u;
++  server.BindSync("work", [&]() {
++    std::this_thread::sleep_for(1ms);
++    ++handled;
++  });
++  server.BindAsync("queued", []() { return true; });
++  server.AsyncRun(1u);
++
++  // The single worker takes one connection's calls in order, so every "work"
++  // is queued once "queued" answers.
++  Client client("localhost", port);
++  for (auto i = 0u; i < CALLS; ++i) {
++    client.async_call("work");
++  }
++  ASSERT_TRUE(client.call("queued").as<bool>());
++
++  // The queue holds at least 100 ms of work, which must not outlast the slice.
++  server.SyncRunFor(20ms);
++  EXPECT_GT(handled, 0u);
++  EXPECT_LT(handled, CALLS);
 +}

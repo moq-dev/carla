@@ -131,21 +131,25 @@ loops over `Server.RunSome(1u)` until the next synchronous tick cue, and
 `carla::rpc::Server::SyncRunFor` resets its Asio context and calls
 `run_for(1ms)` with no outstanding work guard. An empty context returns
 immediately, so the game thread busy-spins between the worker's ticks. The patch
-adds a slice-local [work guard](https://www.boost.org/doc/libs/1_84_0/doc/html/boost_asio/reference/io_context.html),
-so each slice waits out its existing time budget for RPC arrivals, plus a
-regression in CARLA's RPC suite that fails without it.
+adds a slice-local [work guard](https://www.boost.org/doc/libs/1_84_0/doc/html/boost_asio/reference/io_context.html)
+and `run_one_until`, so an idle slice sleeps until the first RPC arrives or its
+time budget ends. It then drops the guard and drains whatever else is queued
+within the same budget, so a tick cue starts its frame at once instead of
+waiting out the slice. CARLA's RPC suite gains a regression for each part: an
+idle slice waits, an RPC wakes it, and a queue of RPCs cannot outlast it.
 
-Measured with `-nullrhi`, process and game-thread CPU from `/proc` jiffies after
-a 30 s warmup:
+Measured with `-nullrhi`, stock and patched servers side by side on one host,
+process and game-thread CPU from `/proc` jiffies after a 30 s warmup:
 
 | State | Stock process | Stock game thread | Patched process | Patched game thread |
 | --- | --- | --- | --- | --- |
-| No client, 30 s | 133.1% | 90.3% | 33.6% | 21.8% |
-| Rendering parked, 30 s | 133.2% | 89.9% | 28.1% | 17.7% |
-| Synchronous 30 ticks/s, 10 s | 101.3% | | 4.4% | |
+| No client, 30 s | 128.5% | 89.6% | 24.9% | 17.6% |
+| Rendering parked, 30 s | 126.2% | 87.2% | 26.3% | 18.4% |
+| Synchronous 30 ticks/s, 20 s | 100.3% | 99.2% | 3.3% | 2.0% |
 
-Both advanced all 300 synchronous frames; mean tick RPC went from 0.47 to
-1.14 ms, maximum 0.72 to 1.90 ms. Unreal's own frame caps (`-fps=30`,
+Both advanced all 600 synchronous frames. `world.tick()` took 0.48 ms on average
+stock and 0.55 ms patched (95th percentile 0.71 and 0.84 ms); waiting out the
+whole slice instead took 1.06 ms (1.66 ms). Unreal's own frame caps (`-fps=30`,
 `t.MaxFPS 30`) do not bound the idle server: CARLA's loop overrides both.
 
 The GPU video bridge is three pieces on the same revisions:
@@ -209,7 +213,7 @@ Unreal compiles the copy of `rpc/Server.h` that `BuildLibCarla.sh --server`
 installs into `Plugins/Carla/CarlaDependencies`, not LibCarla's source, so
 editing the source alone rebuilds the old behavior. `compile.sh` applies the
 patch before that install and fails unless the installed header matches, then
-runs the RPC suite, including the patch's `idle_sync_slice_waits_for_work`.
+runs the RPC suite, including the patch's regressions.
 CARLA reports the version of a `ue4/<release>` branch and otherwise its short
 hash, which the worker refuses as a mismatch, so the checkout sits on
 `ue4/0.9.16`.
