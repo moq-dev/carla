@@ -64,8 +64,10 @@ limits="$(bash "$here/limits.sh")"
 read -r memory ninja_jobs ue_jobs <<<"$limits"
 
 mkdir -p "$work/logs" "$work/home" "$work/bridge" "$work/out" "$work/stamps"
-# The containers replace any an interrupted run left behind, so a second build
-# must not start beside a live one. They do not inherit the lock.
+# The containers, named after the workspace, replace any an interrupted run left
+# behind, so a second build of it must not start beside a live one. They do not
+# inherit the lock.
+container="moq-carla-build-$(sha256sum <<<"$work" | cut -c1-12)"
 exec 9>"$work/lock"
 if ! flock -n 9; then
     echo "build: another build is using $work" >&2
@@ -97,7 +99,7 @@ echo "build: $memory of memory, $ninja_jobs ninja jobs, $ue_jobs Unreal jobs" >&
 
 log="$work/logs/compile-$(date -u +%Y%m%dT%H%M%SZ).log"
 echo "build: compiling the bridge library, log in $log" >&2
-podman run --rm --replace --name moq-carla-bridge-build \
+podman run --rm --replace --name "$container-bridge" \
     --userns=keep-id --security-opt label=disable --memory="$memory" \
     -e CARGO_HOME=/work/bridge/cargo -e CARGO_TARGET_DIR=/work/bridge/target \
     -e RUSTUP_TOOLCHAIN=1.98.0 -e CARGO_BUILD_JOBS="$ninja_jobs" \
@@ -120,7 +122,7 @@ else
 
     echo "build: compiling CARLA, log in $log" >&2
     # label=disable: relabeling the workspace for SELinux would walk tens of GB.
-    podman run --rm --replace --name moq-carla-build \
+    podman run --rm --replace --name "$container" \
         --userns=keep-id --security-opt label=disable --memory="$memory" \
         -e HOME=/work/home -e CARLA_RELEASE="$carla_release" \
         -e FORCE_CARLA="$force_carla" -e NINJA_JOBS="$ninja_jobs" -e UE_JOBS="$ue_jobs" \

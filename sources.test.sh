@@ -190,6 +190,11 @@ move "file://$repo" && fail "moved a checkout with an untracked source file"
 grep -q Stray.cpp "$tmp/err" || fail "refusal did not name the untracked file"
 rm "$tmp/co/Unreal/CarlaUE4/Source/Stray.cpp"
 
+# Nor over a local commit, which only the checkout holds.
+git -C "$tmp/co" commit -qam local
+move "file://$repo" && fail "moved a checkout off a local commit"
+git -C "$tmp/co" reset -q --mixed "$rev"
+
 # A failed fetch does not block the next attempt here either.
 move "file://$tmp/missing" && fail "moved to a commit it could not fetch"
 move "file://$repo" || fail "did not move a checkout holding only the build's edits: $(<"$tmp/err")"

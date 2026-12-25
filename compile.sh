@@ -35,7 +35,9 @@ stage() {
         step "$run is up to date"
         return
     fi
-    [[ -z "$last" || "$last" == "started $key" ]] || rebuild=rebuilding
+    if [[ -n "${FORCE_CARLA:-}" ]] || [[ -n "$last" && "$last" != "started $key" ]]; then
+        rebuild=rebuilding
+    fi
     step "running $run"
     mkdir -p "$(dirname "$stamp")"
     echo "${rebuild:-started} $key" >"$stamp"
@@ -123,8 +125,10 @@ scripted Unreal/CarlaUE4/Plugins/CarlaTools/CarlaTools.uplugin edit_plugin
 carla_rev=$(git -C "$carla" rev-parse HEAD)
 carla_dependencies() {
     # Setup.sh and BuildOSM2ODR.sh keep any dependency already in Build, some
-    # under a name without a version, so another commit's must go first.
+    # under a name without a version, so another commit's must go first. That
+    # takes the later stages' outputs too, so their stamps go with them.
     if [[ -n "$rebuild" ]]; then
+        rm -f "$carla/.git/moq-build/libcarla" "$carla/.git/moq-build/osm2odr_and_streetmap"
         rm -rf "$carla/Build" "$project/Plugins/Carla/CarlaDependencies" "$carla/PythonAPI/carla/dependencies"
     fi
     bash "$tools/Setup.sh" --python-version=3.10
