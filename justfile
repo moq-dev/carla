@@ -11,3 +11,4 @@ default:
 ci:
 	@if command -v shellcheck >/dev/null; then shellcheck *.sh; else nix shell nixpkgs#shellcheck -c shellcheck *.sh; fi
 	./sources.test.sh
+	./preflight.test.sh

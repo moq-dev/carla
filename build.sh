@@ -8,8 +8,9 @@
 #   build.sh <moq checkout>
 #
 # Needs the Epic-gated CarlaUnreal/UnrealEngine repo through `gh`, and about
-# 40 GB. Re-running resumes: sources, the engine's dependency fetch, and
-# every compiled step are kept in the workspace, which is deliberately not /tmp.
+# 60 GB with podman's images; preflight.sh checks both. Re-running resumes:
+# sources, the engine's dependency fetch, and every compiled step are kept in
+# the workspace, which is deliberately not /tmp.
 set -euo pipefail
 
 # This repository, mounted read-only into the CARLA build: compile.sh reads the
@@ -30,6 +31,7 @@ work="${CARLA_BUILD:-$HOME/.cache/moq-carla-build}"
 
 carla_rev=294096eb1c38eabf246e4f3a9cdab704e33a7f4c
 carla_release=0.9.16
+engine_url=https://github.com/CarlaUnreal/UnrealEngine.git
 engine_rev=e9d9e60c85f643e10eeb03f42f61554d18dcb30f
 builder=localhost/moq-carla-builder:22.04
 # The bridge library runs inside the published image, Ubuntu 20.04 with glibc
@@ -40,18 +42,19 @@ rust=docker.io/library/rust:1.98.0-bullseye@sha256:58643a517df55089a44540d827eb9
 
 # The build may share its host with a running simulator. It runs at idle CPU and
 # I/O priority, and the memory cap makes an out-of-memory kill land in the build.
-ninja_jobs="${NINJA_JOBS:-12}"
-ue_jobs="${UE_JOBS:-10}"
-memory="${BUILD_MEMORY:-36g}"
+limits="$(bash "$here/limits.sh")"
+read -r memory ninja_jobs ue_jobs <<<"$limits"
 
 mkdir -p "$work/logs" "$work/home" "$work/bridge" "$work/out"
+bash "$here/preflight.sh" "$work" "$engine_url"
+echo "build: $memory of memory, $ninja_jobs ninja jobs, $ue_jobs Unreal jobs" >&2
 
 bash "$here/checkout.sh" "$work/carla" https://github.com/carla-simulator/carla.git "$carla_rev"
 # CARLA names its version after a `ue4/<release>` branch and otherwise after the
 # short hash, which clients refuse as a version mismatch. Local edits survive.
 git -C "$work/carla" checkout -q -B "ue4/$carla_release"
 # Epic-gated: GitHub serves it only to accounts linked to an Epic account.
-bash "$here/checkout.sh" "$work/engine" https://github.com/CarlaUnreal/UnrealEngine.git "$engine_rev" \
+bash "$here/checkout.sh" "$work/engine" "$engine_url" "$engine_rev" \
     -c credential.helper= -c 'credential.helper=!gh auth git-credential'
 
 podman build -q -t "$builder" -f "$here/builder.Containerfile" "$here" >/dev/null
