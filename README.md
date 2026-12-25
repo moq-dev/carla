@@ -17,7 +17,10 @@ engine fork at `e9d9e60c85f643e10eeb03f42f61554d18dcb30f`.
 ├── sources.sh              # puts a checkout into exactly the build's source state
 ├── sources.test.sh         # offline test for checkout.sh and sources.sh
 ├── patches/                # the CARLA and engine patches
+├── patches.test.sh         # offline test that the patches parse
 ├── plugin/MoqBridge/       # the Unreal module that feeds the bridge
+├── plugin.test.sh          # offline test for the module and the C ABI header
+├── tests/plugin/           # its tests, mock Unreal headers and GPU model
 └── include/carla_bridge.h  # the bridge's C ABI, shared with moq
 ```
 
@@ -41,7 +44,32 @@ needs about 40 GB and takes roughly 20 minutes cold on a 32-core machine, most
 of it the Shipping build. Private engine sources and generated binaries are not
 distributed here.
 
-`./sources.test.sh` runs without CARLA, a GPU, or the network. Pull requests run no CI, so run it and `shellcheck ./*.sh` before pushing.
+## Testing
+
+```bash
+just ci
+```
+
+It runs every offline check, without CARLA, Epic access, or a GPU: ShellCheck,
+the `*.test.sh` scripts, and through them the C11 and C++17 header checks and
+the plugin tests. It needs [`just`](https://github.com/casey/just), ShellCheck
+and a C and C++ compiler with the address and undefined-behavior sanitizers
+(`gcc` or `clang`), and takes the last two from nixpkgs when they are missing
+and Nix is installed.
+
+Pull requests run no CI, so have Git run it before every push:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+`./plugin.test.sh <name>` runs only the plugin tests whose name contains
+`<name>`. They compile the module's real sources against the mock Unreal
+headers in `tests/plugin/unreal`, which declare only what the module uses:
+using more of Unreal means adding it there. A modeled GPU and bridge check every
+image layout, queue ownership transfer, timeline value and object lifetime. They
+cannot show that the module matches the real engine or a driver; only the image
+build and a run on the GPU do.
 
 ## The shared header
 
@@ -97,9 +125,9 @@ The GPU video bridge is three pieces on the same revisions:
   timeline-semaphore feature into `FVulkanDevice::CreateDevice` when its
   extension is enabled, which no plugin hook reaches.
 
-The plugin compiles only inside this build. moq's
-`demo/carla/bridge/tests/standin` is a Vulkan stand-in for it, which tests the
-bridge on an NVIDIA host without CARLA.
+The plugin links only inside this build; `plugin.test.sh` tests its sources
+offline. moq's `demo/carla/bridge/tests/standin` is a Vulkan stand-in for it,
+which tests the bridge on an NVIDIA host without CARLA.
 
 ## What the build does
 
