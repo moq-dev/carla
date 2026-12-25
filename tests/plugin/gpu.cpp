@@ -62,6 +62,9 @@ void Gpu::Render(VkImage Target, uint64_t Picture)
     Invalid("Unreal is left without an active command buffer");
     return;
   }
+  FVulkanCommandListContextImmediate &Context = Rhi.GetDevice()->GetImmediateContext();
+  Expect(!Context.GetPendingGfxState()->bStale && !Context.GetPendingComputeState()->bStale,
+         "Unreal draws with bindings of a command buffer already submitted");
   Active.Handle->Commands.push_back(
       {{Target}, [this, Target, Tracked, Picture](uint32_t)
        {
@@ -333,8 +336,9 @@ namespace
     return Result;
   }
 
-  VkResult WaitSemaphores(VkDevice, const VkSemaphoreWaitInfoKHR *Info, uint64_t)
+  VkResult WaitSemaphores(VkDevice, const VkSemaphoreWaitInfoKHR *Info, uint64_t Timeout)
   {
+    GGpu->Expect(Timeout != UINT64_MAX, "a wait without a bound");
     ExpectType(Info->sType, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR);
     const VkResult Result = GGpu->Fault("vkWaitSemaphoresKHR");
     if (Result == VK_ERROR_DEVICE_LOST)
@@ -615,6 +619,7 @@ namespace VulkanRHI
 
   VkResult vkQueueSubmit(VkQueue Queue, uint32_t Count, const VkSubmitInfo *Submits, VkFence)
   {
+    GGpu->Expect(GGpu->Active.GetOwner()->GetCS()->IsHeld(), "submitted without the lock Unreal submits under");
     const VkResult Result = GGpu->Fault("vkQueueSubmit");
     for (uint32_t Index = 0; Result == VK_SUCCESS && Index < Count; ++Index)
     {
@@ -658,7 +663,7 @@ FVulkanImageLayout *FVulkanLayoutManager::GetFullLayout(VkImage Image)
   return Found == GGpu->Layouts.end() ? nullptr : &Found->second;
 }
 
-FVulkanCmdBuffer *FVulkanCommandBufferManager::GetActiveCmdBuffer()
+FVulkanCmdBuffer *FVulkanCommandBufferManager::GetActiveCmdBufferDirect()
 {
   return GGpu->Active.Handle == nullptr ? nullptr : &GGpu->Active;
 }
@@ -672,6 +677,9 @@ void FVulkanCommandBufferManager::SubmitActiveCmdBuffer()
   Take(Commands, Gpu::UNREAL_FAMILY, Batch);
   GGpu->Submit(&GGpu->Graphics, std::move(Batch));
   GGpu->Active.Handle = nullptr;
+  FVulkanCommandListContextImmediate &Context = GVulkanRHI->GetDevice()->GetImmediateContext();
+  Context.GetPendingGfxState()->bStale = true;
+  Context.GetPendingComputeState()->bStale = true;
 }
 
 void FVulkanCommandBufferManager::PrepareForNewActiveCommandBuffer()

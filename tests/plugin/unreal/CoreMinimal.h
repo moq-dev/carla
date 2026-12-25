@@ -16,6 +16,7 @@
 #include <utility>
 #include <vector>
 
+using uint8 = std::uint8_t;
 using int32 = std::int32_t;
 using uint32 = std::uint32_t;
 using uint64 = std::uint64_t;
@@ -109,6 +110,7 @@ struct FMemory
     static_assert(std::is_trivially_copyable<T>::value, "zeroing a non-trivial type");
     std::memset(&Out, 0, sizeof(T));
   }
+  static int32 Memcmp(const void *A, const void *B, std::size_t Size) { return std::memcmp(A, B, Size); }
 };
 
 template <typename T>
@@ -119,6 +121,7 @@ public:
   TArray(std::initializer_list<T> Init) : Items(Init) {}
 
   void SetNum(int32 Num) { Items.resize(std::size_t(Num)); }
+  void Empty() { Items.clear(); }
   int32 Num() const { return int32(Items.size()); }
   T &operator[](int32 Index)
   {
@@ -139,14 +142,37 @@ struct FIntVector
   int32 X, Y, Z;
 };
 
-using FCriticalSection = std::mutex;
+/// Recursive, like the engine's on Linux.
+class FCriticalSection
+{
+public:
+  void Lock()
+  {
+    Mutex.lock();
+    ++Depth;
+  }
+  void Unlock()
+  {
+    --Depth;
+    Mutex.unlock();
+  }
+  /// Whether this thread, the only one in the tests, holds it.
+  bool IsHeld() const { return Depth > 0; }
+
+private:
+  std::recursive_mutex Mutex;
+  int Depth = 0;
+};
 class FScopeLock
 {
 public:
-  explicit FScopeLock(FCriticalSection *Section) : Lock(*Section) {}
+  explicit FScopeLock(FCriticalSection *InSection) : Section(InSection) { Section->Lock(); }
+  ~FScopeLock() { Section->Unlock(); }
+  FScopeLock(const FScopeLock &) = delete;
+  FScopeLock &operator=(const FScopeLock &) = delete;
 
 private:
-  std::lock_guard<std::mutex> Lock;
+  FCriticalSection *Section;
 };
 
 enum class ESPMode

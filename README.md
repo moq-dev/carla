@@ -166,10 +166,14 @@ The GPU video bridge is three pieces on the same revisions:
   encoder. Before reusing a slot, the plugin submits a prerecorded reacquire
   that waits on the slot's timeline for the value the bridge names: the
   encoder's completion, or the plugin's own last copy when the bridge skipped
-  it. It loads `libcarla_bridge.so` from beside the executable.
+  it. All three submissions happen under the lock Unreal's command buffer
+  manager submits under. Closing a camera waits up to 5 s for each slot's last
+  copy and leaks a slot the GPU never finishes with. It loads
+  `libcarla_bridge.so` from beside the executable.
 - `patches/engine-timeline-semaphore.patch` (engine): chains the
   timeline-semaphore feature into `FVulkanDevice::CreateDevice` when its
-  extension is enabled, which no plugin hook reaches.
+  extension is enabled, which no plugin hook reaches. On a device without the
+  feature it drops the extension, and the plugin refuses the device.
 
 The plugin links only inside this build; `plugin.test.sh` tests its sources
 offline. moq's `demo/carla/bridge/tests/standin` is a Vulkan stand-in for it,

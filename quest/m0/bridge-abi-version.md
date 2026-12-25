@@ -29,7 +29,3 @@ across `moq-dev/carla` and `moq-dev/moq`. Wire: none.
   to `demo/carla/bridge/include/carla_bridge.h` and `src/ffi.rs` in
   [moq-dev/moq#14100](https://github.com/moq-dev/moq/issues/14100) so both
   header copies stay byte-identical for `build.sh`.
-
-## Related
-
-- [Harden MoqBridge Vulkan RHI sync, bounds, and teardown](/quest/m0/plugin-vulkan-safety.md)

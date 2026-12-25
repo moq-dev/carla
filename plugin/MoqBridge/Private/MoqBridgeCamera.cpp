@@ -30,6 +30,10 @@ namespace
   /// two; with none idle, a picture is dropped before anything encodes it.
   constexpr uint32 SLOTS = 3;
 
+  /// How long teardown waits for one slot's last copy, in nanoseconds. A copy
+  /// takes well under a frame, so one this late is stuck.
+  constexpr uint64_t TEARDOWN_TIMEOUT_NS = 5'000'000'000;
+
   /// The library's entry points. It is loaded, not linked, so a stock launch
   /// never needs it and a missing one is an error naming the path.
   struct FApi
@@ -143,8 +147,20 @@ namespace
     /// Recorded once: the image's acquire from VK_QUEUE_FAMILY_EXTERNAL,
     /// submitted behind a wait on the timeline before every reuse.
     VkCommandBuffer Reacquire = VK_NULL_HANDLE;
-    /// The last value a submission signals, which teardown waits for.
+    /// The last value a submission signals, which teardown waits for. Written
+    /// on the RHI thread, read by Close after rendering commands flush.
     uint64_t Signaled = 0;
+  };
+
+  /// How far recording and submitting a copy got.
+  enum class ECopy
+  {
+    /// The whole sequence is queued, up to the `ready` signal.
+    Queued,
+    /// Nothing is queued, so the slot can go back to the bridge.
+    Refused,
+    /// Part of it is queued, so the slot cannot.
+    Broken,
   };
 
   /// A barrier over the whole color subresource.
@@ -182,10 +198,26 @@ namespace
 
     bool Init(const FString &Socket, const FString &Stream, uint32 Width, uint32 Height, FString &OutError)
     {
+      SlotWidth = Width;
+      SlotHeight = Height;
       Device = GVulkanRHI->GetDevice();
+      if (Device == nullptr)
+      {
+        OutError = TEXT("the Vulkan RHI has no device");
+        return false;
+      }
       const VkDevice Handle = Device->GetInstanceHandle();
       if (!DeviceApi.Load(Handle, OutError))
       {
+        return false;
+      }
+      // Unreal leaves the IDs zeroed when it could not query them, and the
+      // encoder finds this device by them.
+      const VkPhysicalDeviceIDPropertiesKHR &Ids = Device->GetDeviceIdProperties();
+      const uint8 Unset[VK_UUID_SIZE] = {};
+      if (FMemory::Memcmp(Ids.deviceUUID, Unset, VK_UUID_SIZE) == 0)
+      {
+        OutError = TEXT("the Vulkan device reports no UUID");
         return false;
       }
       Family = Device->GetGraphicsQueue()->GetFamilyIndex();
@@ -200,8 +232,8 @@ namespace
       Source = Api.Open(
           TCHAR_TO_UTF8(*Socket),
           TCHAR_TO_UTF8(*Stream),
-          Device->GetDeviceIdProperties().deviceUUID,
-          Device->GetDeviceIdProperties().driverUUID,
+          Ids.deviceUUID,
+          Ids.driverUUID,
           Width,
           Height,
           CARLA_BRIDGE_BGRA,
@@ -226,43 +258,58 @@ namespace
       return true;
     }
 
+    /// Never tears down: the last reference can drop on any thread, and
+    /// freeing needs the game thread. Leaking beats freeing images the GPU may
+    /// still use.
+    ~FMoqBridgeCamera() override
+    {
+      if (Device != nullptr)
+      {
+        UE_LOG(LogMoqBridge, Error, TEXT("a camera was dropped without Close; its source and slots leak"));
+        Fail(TEXT("the camera was dropped without Close"));
+      }
+    }
+
     /// Close before freeing: the bridge returns once its encoders are done
     /// with every slot. Each slot's last copy, which may be one no encoder
     /// took, is then waited for through its own timeline, or through the
     /// device when even its signal failed.
-    ~FMoqBridgeCamera() override
+    void Close() override
     {
       check(IsInGameThread());
-      if (Source != nullptr)
-      {
-        Api.Close(Source);
-      }
       if (Device == nullptr)
       {
         return;
       }
-      const VkDevice Handle = Device->GetInstanceHandle();
+      // Run every queued copy: none can start afterwards, and what they left
+      // in Slots and bUnsignaledCopy is visible here.
+      FlushRenderingCommands();
+      if (Source != nullptr)
+      {
+        Api.Close(Source);
+        Source = nullptr;
+      }
       if (bUnsignaledCopy)
       {
         // Rendering commands are flushed, so nothing else submits meanwhile.
         Device->WaitUntilIdle();
       }
-      for (FSlot &Slot : Slots)
+      const VkDevice Handle = Device->GetInstanceHandle();
+      bool bLeaked = false;
+      for (int32 Index = 0; Index < Slots.Num(); ++Index)
       {
-        if (Slot.Signaled > 0)
+        FSlot &Slot = Slots[Index];
+        const VkResult Result = WaitForCopy(Slot);
+        if (Result != VK_SUCCESS)
         {
-          VkSemaphoreWaitInfoKHR Wait;
-          ZeroVulkanStruct(Wait, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR);
-          Wait.semaphoreCount = 1;
-          Wait.pSemaphores = &Slot.Timeline;
-          Wait.pValues = &Slot.Signaled;
-          // Also covers the slot's reacquire, submitted before the copy.
-          const VkResult Result = DeviceApi.WaitSemaphores(Handle, &Wait, UINT64_MAX);
-          if (Result != VK_SUCCESS)
-          {
-            // The device is gone; freeing is all that is left to do.
-            UE_LOG(LogMoqBridge, Error, TEXT("waiting for a slot's last copy: VkResult %d"), int32(Result));
-          }
+          UE_LOG(LogMoqBridge, Error, TEXT("waiting for slot %d's last copy: VkResult %d"), Index, int32(Result));
+        }
+        if (Result != VK_SUCCESS && Result != VK_ERROR_DEVICE_LOST)
+        {
+          // The GPU may still be using the slot, so leave it be. A lost device
+          // uses nothing.
+          bLeaked = true;
+          continue;
         }
         if (Slot.Timeline != VK_NULL_HANDLE)
         {
@@ -277,16 +324,19 @@ namespace
           VulkanRHI::vkFreeMemory(Handle, Slot.Memory, nullptr);
         }
       }
-      if (Pool != VK_NULL_HANDLE)
+      if (Pool != VK_NULL_HANDLE && !bLeaked)
       {
-        // Frees every slot's reacquire.
+        // Frees every slot's reacquire, which a leaked slot may still run.
         VulkanRHI::vkDestroyCommandPool(Handle, Pool, nullptr);
       }
+      Slots.Empty();
+      Pool = VK_NULL_HANDLE;
+      Device = nullptr;
     }
 
     bool IsWanted() const override
     {
-      return !bFailed.load(std::memory_order_acquire) && Api.Wanted(Source);
+      return Source != nullptr && !bFailed.load(std::memory_order_acquire) && Api.Wanted(Source);
     }
 
     FString GetError() const override
@@ -298,6 +348,10 @@ namespace
     void Capture(UTextureRenderTarget2D &Target, uint64 Frame, uint64 TimestampUs) override
     {
       check(IsInGameThread());
+      if (Source == nullptr || bFailed.load(std::memory_order_acquire))
+      {
+        return;
+      }
       FTextureRenderTargetResource *Resource = Target.GameThread_GetRenderTargetResource();
       if (Resource == nullptr)
       {
@@ -464,12 +518,39 @@ namespace
       return false;
     }
 
-    /// The RHI thread's half: carla_bridge.h's per-frame sequence, recorded
-    /// into Unreal's active command buffer after the capture.
+    /// The slot's last copy, and its reacquire, submitted before it.
+    VkResult WaitForCopy(const FSlot &Slot) const
+    {
+      if (Slot.Signaled == 0)
+      {
+        return VK_SUCCESS;
+      }
+      VkSemaphoreWaitInfoKHR Wait;
+      ZeroVulkanStruct(Wait, VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO_KHR);
+      Wait.semaphoreCount = 1;
+      Wait.pSemaphores = &Slot.Timeline;
+      Wait.pValues = &Slot.Signaled;
+      return DeviceApi.WaitSemaphores(Device->GetInstanceHandle(), &Wait, TEARDOWN_TIMEOUT_NS);
+    }
+
+    /// The RHI thread's half: carla_bridge.h's per-frame sequence.
     void Copy(FRHITexture *Texture, uint64 Frame, uint64 TimestampUs)
     {
       if (bFailed.load(std::memory_order_acquire))
       {
+        return;
+      }
+      const FVulkanTextureBase *Target = Texture != nullptr ? FVulkanTextureBase::Cast(Texture) : nullptr;
+      if (Target == nullptr)
+      {
+        Fail(TEXT("the render target has no Vulkan texture"));
+        return;
+      }
+      const FIntVector Size = Texture->GetSizeXYZ();
+      if (Size.X != int32(SlotWidth) || Size.Y != int32(SlotHeight))
+      {
+        Fail(FString::Printf(TEXT("the render target is %dx%d, not the %ux%u it opened with"),
+                             Size.X, Size.Y, SlotWidth, SlotHeight));
         return;
       }
       CarlaBridgeAcquired Acquired;
@@ -484,28 +565,86 @@ namespace
         // Every slot is still being encoded: drop this picture.
         return;
       }
-      const uint32 Index = Acquired.slot;
-      FSlot &Slot = Slots[Index];
-      const bool bFresh = Acquired.previous == CARLA_BRIDGE_SLOT_FRESH;
+      if (Acquired.slot >= uint32(Slots.Num()))
+      {
+        Fail(FString::Printf(TEXT("the bridge handed out slot %u of %d"), Acquired.slot, Slots.Num()));
+        return;
+      }
+
+      FString Why;
+      switch (Submit(Target->Surface.Image, Acquired, Why))
+      {
+      case ECopy::Queued:
+        if (Api.Submit(Source, Acquired.slot, Frame, TimestampUs) != 0)
+        {
+          Fail(FString::Printf(TEXT("submit: %s"), *Api.LastError()));
+        }
+        return;
+      case ECopy::Refused:
+        Abandon(Acquired.slot, Why);
+        return;
+      case ECopy::Broken:
+        Fail(Why);
+        return;
+      }
+    }
+
+    /// Record the copy of `Target` into Unreal's active command buffer, after
+    /// the capture, and submit it between the slot's reacquire and its signal.
+    ECopy Submit(VkImage Target, const CarlaBridgeAcquired &Acquired, FString &OutError)
+    {
+      FSlot &Slot = Slots[Acquired.slot];
+      bool bFresh = false;
+      switch (Acquired.previous)
+      {
+      case CARLA_BRIDGE_SLOT_FRESH:
+        bFresh = true;
+        break;
+      case CARLA_BRIDGE_SLOT_ENCODED:
+      case CARLA_BRIDGE_SLOT_SKIPPED:
+        break;
+      default:
+        OutError = FString::Printf(TEXT("the bridge names an unknown previous use %u"), Acquired.previous);
+        return ECopy::Refused;
+      }
 
       FVulkanCommandListContextImmediate &Context = Device->GetImmediateContext();
       FVulkanCommandBufferManager *Manager = Context.GetCommandBufferManager();
-      FVulkanCmdBuffer *CmdBuffer = Manager->GetActiveCmdBuffer();
+      FVulkanCmdBuffer *CmdBuffer = Manager != nullptr ? Manager->GetActiveCmdBufferDirect() : nullptr;
+      if (CmdBuffer == nullptr)
+      {
+        OutError = TEXT("Unreal has no active command buffer");
+        return ECopy::Refused;
+      }
+      // Vulkan wants one thread on a queue at a time. Unreal's command buffer
+      // manager submits under its pool's lock, from the render thread too for
+      // uploads, and everything else on this queue runs on this thread. So
+      // holding that (recursive) lock keeps the three submissions below apart
+      // from Unreal's. FVulkanQueue's own lock is private and does not cover
+      // vkQueueSubmit.
+      FScopeLock Submission(CmdBuffer->GetOwner()->GetCS());
+      // Again under the lock, which submits any upload opened until now: the
+      // active command buffer has to follow it.
+      CmdBuffer = Manager->GetActiveCmdBuffer();
+      if (!CmdBuffer->HasBegun())
+      {
+        OutError = TEXT("Unreal's active command buffer is not recording");
+        return ECopy::Refused;
+      }
       if (!CmdBuffer->IsOutsideRenderPass())
       {
-        Abandon(Index, TEXT("the capture ended inside a render pass"));
-        return;
+        OutError = TEXT("the capture ended inside a render pass");
+        return ECopy::Refused;
       }
 
       // The render target stays in whatever layout Unreal tracks for it: the
       // copy moves it to TRANSFER_SRC and back, so the tracking stays true.
-      const VkImage Target = FVulkanTextureBase::Cast(Texture)->Surface.Image;
       FVulkanImageLayout *Tracked = Context.GetLayoutManager().GetFullLayout(Target);
       if (Tracked == nullptr || !Tracked->AreAllSubresourcesSameLayout() ||
           Tracked->MainLayout == VK_IMAGE_LAYOUT_UNDEFINED)
       {
-        Abandon(Index, TEXT("the render target has no single tracked layout"));
-        return;
+        OutError = TEXT("the render target has no single tracked layout");
+        return ECopy::Refused;
       }
       const VkImageLayout Layout = Tracked->MainLayout;
       const VkQueue Queue = Device->GetGraphicsQueue()->GetHandle();
@@ -533,8 +672,8 @@ namespace
         if (Submitted != VK_SUCCESS)
         {
           // A failed submission queues nothing.
-          Abandon(Index, FString::Printf(TEXT("reacquire the slot: VkResult %d"), int32(Submitted)));
-          return;
+          OutError = FString::Printf(TEXT("reacquire the slot: VkResult %d"), int32(Submitted));
+          return ECopy::Refused;
         }
       }
 
@@ -555,8 +694,7 @@ namespace
       FMemory::Memzero(Region);
       Region.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
       Region.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
-      const FIntVector Size = Texture->GetSizeXYZ();
-      Region.extent = {uint32(Size.X), uint32(Size.Y), 1};
+      Region.extent = {SlotWidth, SlotHeight, 1};
       VulkanRHI::vkCmdCopyImage(
           Commands, Target, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
           Slot.Image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &Region);
@@ -584,6 +722,10 @@ namespace
       // before it.
       Manager->SubmitActiveCmdBuffer();
       Manager->PrepareForNewActiveCommandBuffer();
+      // Unreal caches what it bound to the command buffer just submitted. The
+      // new one has nothing bound, so make the next draw bind it all again.
+      Context.GetPendingGfxState()->Reset();
+      Context.GetPendingComputeState()->Reset();
       VkTimelineSemaphoreSubmitInfoKHR Timeline;
       ZeroVulkanStruct(Timeline, VK_STRUCTURE_TYPE_TIMELINE_SEMAPHORE_SUBMIT_INFO_KHR);
       Timeline.signalSemaphoreValueCount = 1;
@@ -597,18 +739,13 @@ namespace
       if (Signaled != VK_SUCCESS)
       {
         // The copy is already on the queue with no timeline value to wait
-        // for, so teardown waits for the whole device instead. Part of the
-        // slot's sequence is queued, so it cannot go back to the bridge.
+        // for, so teardown waits for the whole device instead.
         bUnsignaledCopy = true;
-        Fail(FString::Printf(TEXT("signal the slot: VkResult %d"), int32(Signaled)));
-        return;
+        OutError = FString::Printf(TEXT("signal the slot: VkResult %d"), int32(Signaled));
+        return ECopy::Broken;
       }
       Slot.Signaled = Acquired.ready;
-
-      if (Api.Submit(Source, Index, Frame, TimestampUs) != 0)
-      {
-        Fail(FString::Printf(TEXT("submit: %s"), *Api.LastError()));
-      }
+      return ECopy::Queued;
     }
 
     /// Hand an acquired slot with nothing queued for it back, then stop.
@@ -643,16 +780,21 @@ namespace
 
     const FApi &Api;
     FDeviceApi DeviceApi;
+    /// Unreal's device, from Init until Close.
     FVulkanDevice *Device = nullptr;
+    /// The size of every slot, which each captured target must still have.
+    uint32 SlotWidth = 0;
+    uint32 SlotHeight = 0;
     /// Unreal's graphics queue family, which records and submits every copy.
     uint32 Family = 0;
-    /// Holds every slot's reacquire. Only Init and the destructor touch it.
+    /// Holds every slot's reacquire. Only Init and Close touch it.
     VkCommandPool Pool = VK_NULL_HANDLE;
+    /// Open from Init until Close, which changes it only once no copy is queued.
     CarlaBridgeSource *Source = nullptr;
     TArray<FSlot> Slots;
     std::atomic<bool> bFailed{false};
     /// A copy reached the queue but its timeline signal did not. Set on the
-    /// RHI thread, read by the destructor after rendering commands flush.
+    /// RHI thread, read by Close after rendering commands flush.
     bool bUnsignaledCopy = false;
     mutable FCriticalSection ErrorLock;
     FString Error;
@@ -681,16 +823,21 @@ TSharedPtr<IMoqBridgeCamera, ESPMode::ThreadSafe> IMoqBridgeCamera::Open(
     OutError = FString::Printf(TEXT("the render target is %s, not B8G8R8A8"), GetPixelFormatString(Target.GetFormat()));
     return nullptr;
   }
+  if (Target.SizeX <= 0 || Target.SizeY <= 0)
+  {
+    OutError = FString::Printf(TEXT("the render target is %dx%d"), Target.SizeX, Target.SizeY);
+    return nullptr;
+  }
   const FApi *Api = LoadApi(OutError);
   if (Api == nullptr)
   {
     return nullptr;
   }
-  // A camera that fails partway is freed by its destructor, which closes
-  // whatever it registered.
   TSharedRef<FMoqBridgeCamera, ESPMode::ThreadSafe> Camera = MakeShared<FMoqBridgeCamera, ESPMode::ThreadSafe>(*Api);
   if (!Camera->Init(Socket, Stream, Target.SizeX, Target.SizeY, OutError))
   {
+    // Free whatever it got to.
+    Camera->Close();
     return nullptr;
   }
   UE_LOG(LogMoqBridge, Log, TEXT("%s: %dx%d camera on %s"), *Stream, Target.SizeX, Target.SizeY, *Socket);

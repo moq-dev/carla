@@ -81,12 +81,16 @@ namespace
         std::fprintf(stderr, "invalid: %s\n", Error.c_str());
         ++Failed;
       }
+      EXPECT(Gpu.OpenFds() == 0);
+      if (bLeaks)
+      {
+        return;
+      }
       for (const std::string &Kind : Gpu.Leaked())
       {
         std::fprintf(stderr, "leaked %s\n", Kind.c_str());
         ++Failed;
       }
-      EXPECT(Gpu.OpenFds() == 0);
       EXPECT(Bridge.Closed == Bridge.Opened);
     }
 
@@ -98,11 +102,14 @@ namespace
       return Camera != nullptr;
     }
 
-    /// As the camera actor does: flush, then drop the last reference.
+    /// As the camera actor does: close, then drop the last reference.
     void Close()
     {
-      FlushRenderingCommands();
-      Camera.reset();
+      if (Camera != nullptr)
+      {
+        Camera->Close();
+        Camera.reset();
+      }
     }
 
     /// Draw picture `Frame` and capture it.
@@ -141,6 +148,8 @@ namespace
     UTextureRenderTarget2D Target;
     TSharedPtr<IMoqBridgeCamera, ESPMode::ThreadSafe> Camera;
     FString Error;
+    /// Whether the test leaves objects behind on purpose, and checks which.
+    bool bLeaks = false;
   };
 
   /// Open must refuse with `Why` before it touches the device or the bridge.
@@ -260,6 +269,23 @@ namespace
     Rig Rig;
     Rig.Target.Format = PF_FloatRGBA;
     EXPECT_REFUSED(Rig, "the render target is PF_FloatRGBA, not B8G8R8A8");
+  }
+
+  TEST(RefusesAnEmptyTarget)
+  {
+    Rig Rig;
+    Rig.Target.SizeX = 0;
+    EXPECT_REFUSED(Rig, "the render target is 0x720");
+    Rig.Target.SizeX = Rig::WIDTH;
+    Rig.Target.SizeY = -1;
+    EXPECT_REFUSED(Rig, "the render target is 1280x-1");
+  }
+
+  TEST(RefusesADeviceWithoutAUuid)
+  {
+    Rig Rig;
+    Rig.Gpu.Id = {};
+    EXPECT_REFUSED(Rig, "the Vulkan device reports no UUID");
   }
 
   TEST(RefusesADeviceWithoutTheExtensions)
@@ -483,6 +509,35 @@ namespace
     EXPECT_ABANDONED(Rig, "the capture ended inside a render pass");
   }
 
+  TEST(AbandonsWithoutARecordingCommandBuffer)
+  {
+    {
+      Rig Rig;
+      EXPECT(Rig.Open());
+      const VkCommandBuffer Active = Rig.Gpu.Active.Handle;
+      Rig.Gpu.Active.Handle = nullptr;
+      Rig.Camera->Capture(Rig.Target, 1, 1000);
+      FlushRenderingCommands();
+      Rig.Gpu.Active.Handle = Active;
+      EXPECT(Rig.Bridge.Cancelled == 1);
+      EXPECT_STOPPED(Rig, "Unreal has no active command buffer");
+    }
+    {
+      Rig Rig;
+      EXPECT(Rig.Open());
+      Rig.Gpu.Active.bBegun = false;
+      EXPECT_ABANDONED(Rig, "Unreal's active command buffer is not recording");
+    }
+  }
+
+  TEST(AbandonsAnUnknownPreviousUse)
+  {
+    Rig Rig;
+    EXPECT(Rig.Open());
+    Rig.Bridge.Tamper = [](CarlaBridgeAcquired &Acquired) { Acquired.previous = 3; };
+    EXPECT_ABANDONED(Rig, "the bridge names an unknown previous use 3");
+  }
+
   TEST(AbandonsWithoutASingleTrackedLayout)
   {
     const std::string Why = "the render target has no single tracked layout";
@@ -576,6 +631,38 @@ namespace
     EXPECT_STOPPED(Rig, "acquire: injected carla_bridge_source_acquire");
   }
 
+  TEST(StopsOnAnUnknownSlot)
+  {
+    Rig Rig;
+    EXPECT(Rig.Open());
+    // One past the end, the first the plugin has no slot for.
+    Rig.Bridge.Tamper = [&](CarlaBridgeAcquired &Acquired) { Acquired.slot = uint32(Rig.Bridge.Source.Slots.size()); };
+    Rig.Frame(1);
+    EXPECT(Rig.Bridge.Cancelled == 0);
+    EXPECT_STOPPED(Rig, "the bridge handed out slot 3 of 3");
+  }
+
+  TEST(StopsWhenTheTargetChangesSize)
+  {
+    Rig Rig;
+    EXPECT(Rig.Open());
+    const auto Resized = Rig.Gpu.CreateTarget(Rig::WIDTH, Rig::HEIGHT / 2, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+    Rig.Resource.Texture = FTexture2DRHIRef(Resized);
+    Rig.Frame(1);
+    EXPECT(Rig.Bridge.Acquired == 0);
+    EXPECT_STOPPED(Rig, "the render target is 1280x360, not the 1280x720 it opened with");
+  }
+
+  TEST(StopsWithoutATexture)
+  {
+    Rig Rig;
+    EXPECT(Rig.Open());
+    Rig.Resource.Texture = FTexture2DRHIRef();
+    Rig.Frame(1);
+    EXPECT(Rig.Bridge.Acquired == 0);
+    EXPECT_STOPPED(Rig, "the render target has no Vulkan texture");
+  }
+
   TEST(StopsWithoutARenderTargetResource)
   {
     Rig Rig;
@@ -634,6 +721,62 @@ namespace
     Rig.Gpu.FailCall("vkWaitSemaphoresKHR", VK_ERROR_DEVICE_LOST);
     Rig.Close();
     EXPECT(GMockLog.back().find("VkResult -4") != std::string::npos);
+  }
+
+  /// A copy the GPU never finishes with keeps its slot, and the command pool
+  /// its reacquire came from, while the other slots are freed.
+  TEST(LeaksASlotThatNeverFinishes)
+  {
+    Rig Rig;
+    EXPECT(Rig.Open());
+    Rig.Bridge.Policy = Bridge::Holding;
+    Rig.Frame(1);
+    Rig.Frame(2);
+    const std::size_t Opened = Rig.Gpu.Leaked().size();
+    Rig.Bridge.Skip(0);
+    Rig.Bridge.Skip(1);
+    Rig.Gpu.FailCall("vkWaitSemaphoresKHR", VK_TIMEOUT);
+    Rig.bLeaks = true;
+    Rig.Close();
+    EXPECT(Rig.Bridge.Closed == 1);
+    EXPECT(Rig.Bridge.Source.Slots[0].Image->Alive);
+    EXPECT(Rig.Bridge.Source.Slots[0].Timeline->Alive);
+    EXPECT(!Rig.Bridge.Source.Slots[1].Image->Alive);
+    EXPECT(!Rig.Bridge.Source.Slots[2].Image->Alive);
+    // Two slots' image, memory and timeline are gone, and nothing else.
+    EXPECT(Rig.Gpu.Leaked().size() == Opened - 6);
+    EXPECT(GMockLog.back() == "Error: waiting for slot 0's last copy: VkResult 2");
+  }
+
+  TEST(DoesNothingOnceClosed)
+  {
+    Rig Rig;
+    EXPECT(Rig.Open());
+    // Still queued when Close is called, which has to run it first.
+    Rig.Gpu.Render(Rig.Image(), Rig::Picture(1));
+    Rig.Camera->Capture(Rig.Target, 1, 1000);
+    Rig.Camera->Close();
+    EXPECT(Rig.Bridge.Acquired == 1);
+    EXPECT(Rig.Bridge.Closed == 1);
+    EXPECT(!Rig.Camera->IsWanted());
+    Rig.Frame(2);
+    EXPECT(Rig.Bridge.Acquired == 1);
+    Rig.Camera->Close();
+    EXPECT(Rig.Bridge.Closed == 1);
+    EXPECT_TEXT(Rig.Camera->GetError(), "");
+  }
+
+  TEST(FreesNothingWhenDroppedWithoutClose)
+  {
+    Rig Rig;
+    EXPECT(Rig.Open());
+    Rig.Frame(1);
+    const std::vector<std::string> Opened = Rig.Gpu.Leaked();
+    Rig.bLeaks = true;
+    Rig.Camera.reset();
+    EXPECT(Rig.Gpu.Leaked() == Opened);
+    EXPECT(Rig.Bridge.Closed == 0);
+    EXPECT(Rig.Bridge.Failures == std::vector<std::string>{"the camera was dropped without Close"});
   }
 
   /// Run one test in a process of its own.

@@ -81,21 +81,51 @@ public:
   FVulkanImageLayout *GetFullLayout(VkImage Image);
 };
 
+class FVulkanCommandBufferPool
+{
+public:
+  /// Held across every submission of the manager's.
+  FCriticalSection *GetCS() { return &CS; }
+
+private:
+  FCriticalSection CS;
+};
+
 class FVulkanCmdBuffer
 {
 public:
+  FVulkanCommandBufferPool *GetOwner() { return &Pool; }
+  bool HasBegun() const { return bBegun; }
   VkCommandBuffer GetHandle() const { return Handle; }
-  bool IsOutsideRenderPass() const { return !bRenderPass; }
+  /// Also false when it has not begun, as in the engine.
+  bool IsOutsideRenderPass() const { return bBegun && !bRenderPass; }
 
   VkCommandBuffer Handle = VK_NULL_HANDLE;
+  bool bBegun = true;
   bool bRenderPass = false;
+
+private:
+  FVulkanCommandBufferPool Pool;
 };
+
+/// What Unreal believes is bound to its active command buffer.
+class FMockPendingState
+{
+public:
+  void Reset() { bStale = false; }
+  /// Set once the command buffer it describes has been submitted.
+  bool bStale = false;
+};
+using FVulkanPendingGfxState = FMockPendingState;
+using FVulkanPendingComputeState = FMockPendingState;
 
 class FVulkanCommandBufferManager
 {
 public:
   /// Null between a submission and PrepareForNewActiveCommandBuffer.
-  FVulkanCmdBuffer *GetActiveCmdBuffer();
+  FVulkanCmdBuffer *GetActiveCmdBufferDirect();
+  /// Submits a pending upload first.
+  FVulkanCmdBuffer *GetActiveCmdBuffer() { return GetActiveCmdBufferDirect(); }
   void SubmitActiveCmdBuffer();
   void PrepareForNewActiveCommandBuffer();
 };
@@ -105,10 +135,14 @@ class FVulkanCommandListContextImmediate
 public:
   FVulkanCommandBufferManager *GetCommandBufferManager() { return &Manager; }
   FVulkanLayoutManager &GetLayoutManager() { return Layouts; }
+  FVulkanPendingGfxState *GetPendingGfxState() { return &Gfx; }
+  FVulkanPendingComputeState *GetPendingComputeState() { return &Compute; }
 
 private:
   FVulkanCommandBufferManager Manager;
   FVulkanLayoutManager Layouts;
+  FVulkanPendingGfxState Gfx;
+  FVulkanPendingComputeState Compute;
 };
 
 class FVulkanQueue

@@ -71,6 +71,8 @@ struct Bridge
     Skipping,
   } Policy = Encoding;
   bool Wanted = true;
+  /// Corrupts what an acquire returns, as a broken library would.
+  std::function<void(CarlaBridgeAcquired &)> Tamper;
 
   CarlaBridgeSource Source;
   std::vector<Encoded> Pictures;

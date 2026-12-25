@@ -155,6 +155,10 @@ int model_acquire(CarlaBridgeSource *source, CarlaBridgeAcquired *acquired)
       Slot.Ready = Slot.Wait + 1;
       Slot.Used = Used(Slot);
       *acquired = {Index, Slot.Previous, Slot.Wait, Slot.Ready};
+      if (GBridge->Tamper)
+      {
+        GBridge->Tamper(*acquired);
+      }
       ++GBridge->Acquired;
       return 1;
     }

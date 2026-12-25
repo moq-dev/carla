@@ -1,7 +1,7 @@
 diff --git a/Engine/Source/Runtime/VulkanRHI/Private/VulkanDevice.cpp b/Engine/Source/Runtime/VulkanRHI/Private/VulkanDevice.cpp
 --- a/Engine/Source/Runtime/VulkanRHI/Private/VulkanDevice.cpp
 +++ b/Engine/Source/Runtime/VulkanRHI/Private/VulkanDevice.cpp
-@@ -353,6 +353,18 @@
+@@ -353,6 +353,37 @@
  	}
  #endif
  
@@ -9,12 +9,31 @@ diff --git a/Engine/Source/Runtime/VulkanRHI/Private/VulkanDevice.cpp b/Engine/S
 +	// that enables the extension through VulkanRHIBridge has no way to add the
 +	// feature to this chain itself.
 +	VkPhysicalDeviceTimelineSemaphoreFeaturesKHR TimelineSemaphoreFeatures;
-+	if (DeviceExtensions.ContainsByPredicate([](const ANSICHAR* Name) { return FCStringAnsi::Strcmp(Name, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) == 0; }))
++	const auto IsTimelineSemaphore = [](const ANSICHAR* Name) { return FCStringAnsi::Strcmp(Name, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) == 0; };
++	if (DeviceExtensions.ContainsByPredicate(IsTimelineSemaphore))
 +	{
 +		ZeroVulkanStruct(TimelineSemaphoreFeatures, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR);
-+		TimelineSemaphoreFeatures.timelineSemaphore = VK_TRUE;
-+		TimelineSemaphoreFeatures.pNext = const_cast<void*>(DeviceInfo.pNext);
-+		DeviceInfo.pNext = &TimelineSemaphoreFeatures;
++		if (RHI->GetOptionalExtensions().HasKHRGetPhysicalDeviceProperties2)
++		{
++			VkPhysicalDeviceFeatures2 Features2;
++			ZeroVulkanStruct(Features2, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2);
++			Features2.pNext = &TimelineSemaphoreFeatures;
++			VulkanRHI::vkGetPhysicalDeviceFeatures2KHR(Gpu, &Features2);
++		}
++		if (TimelineSemaphoreFeatures.timelineSemaphore == VK_TRUE)
++		{
++			TimelineSemaphoreFeatures.pNext = const_cast<void*>(DeviceInfo.pNext);
++			DeviceInfo.pNext = &TimelineSemaphoreFeatures;
++		}
++		else
++		{
++			// Without its extension the device has no timeline entry points,
++			// which is how the plugin knows to refuse it.
++			UE_LOG(LogVulkanRHI, Error, TEXT("The device does not support timeline semaphores; disabling VK_KHR_timeline_semaphore"));
++			DeviceExtensions.RemoveAll(IsTimelineSemaphore);
++			DeviceInfo.enabledExtensionCount = DeviceExtensions.Num();
++			DeviceInfo.ppEnabledExtensionNames = DeviceExtensions.GetData();
++		}
 +	}
 +
  	// Create the device
