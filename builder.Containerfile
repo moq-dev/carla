@@ -1,7 +1,7 @@
 # The CARLA 0.9.16 source builder: build.sh runs compile.sh in it. The engine
 # brings its own clang 10 SDK and mono; these are what CARLA's Setup.sh and the
 # engine's scripts still expect from the host.
-FROM docker.io/library/ubuntu:22.04
+FROM docker.io/library/ubuntu:22.04@sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f
 
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
 	autoconf automake build-essential ca-certificates cmake curl g++-12 git git-lfs \

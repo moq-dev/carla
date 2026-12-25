@@ -1,0 +1,2 @@
+# builder.Containerfile copies nothing from the repository: build.sh mounts it.
+*

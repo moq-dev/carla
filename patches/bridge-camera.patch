@@ -136,7 +136,7 @@ diff --git a/Unreal/CarlaUE4/Plugins/Carla/Source/Carla/Sensor/SceneCaptureCamer
  }
  
  ASceneCaptureCamera::ASceneCaptureCamera(const FObjectInitializer& ObjectInitializer)
-@@ -31,6 +48,19 @@
+@@ -31,6 +48,22 @@
  void ASceneCaptureCamera::BeginPlay()
  {
    Super::BeginPlay();
@@ -144,8 +144,11 @@ diff --git a/Unreal/CarlaUE4/Plugins/Carla/Source/Carla/Sensor/SceneCaptureCamer
 +  {
 +    return;
 +  }
-+  FString Error;
-+  Bridge = IMoqBridgeCamera::Open(BridgeStream, *CaptureRenderTarget, Error);
++  FString Error = TEXT("the camera has no render target");
++  if (CaptureRenderTarget != nullptr)
++  {
++    Bridge = IMoqBridgeCamera::Open(BridgeStream, *CaptureRenderTarget, Error);
++  }
 +  if (!Bridge.IsValid())
 +  {
 +    // Refuse the spawn: a bridge camera that cannot reach the bridge would
@@ -156,7 +159,7 @@ diff --git a/Unreal/CarlaUE4/Plugins/Carla/Source/Carla/Sensor/SceneCaptureCamer
  }
  
  void ASceneCaptureCamera::OnFirstClientConnected()
-@@ -43,9 +73,40 @@
+@@ -43,9 +76,38 @@
  
  void ASceneCaptureCamera::EndPlay(const EEndPlayReason::Type EndPlayReason)
  {
@@ -170,9 +173,7 @@ diff --git a/Unreal/CarlaUE4/Plugins/Carla/Source/Carla/Sensor/SceneCaptureCamer
 +  {
 +    return;
 +  }
-+  // Every queued copy holds the camera; once they have run, this is the last
-+  // reference, and dropping it closes the source before freeing its slots.
-+  FlushRenderingCommands();
++  Bridge->Close();
 +  Bridge.Reset();
 +}
 +
@@ -197,7 +198,7 @@ diff --git a/Unreal/CarlaUE4/Plugins/Carla/Source/Carla/Sensor/SceneCaptureCamer
  void ASceneCaptureCamera::PostPhysTick(UWorld *World, ELevelTick TickType, float DeltaSeconds)
  {
    TRACE_CPUPROFILER_EVENT_SCOPE(ASceneCaptureCamera::PostPhysTick);
-@@ -62,6 +123,19 @@
+@@ -62,6 +124,32 @@
        TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*ProfilerText);
      }
    );
@@ -206,12 +207,25 @@ diff --git a/Unreal/CarlaUE4/Plugins/Carla/Source/Carla/Sensor/SceneCaptureCamer
 +    // Pixels stay on the GPU: the capture renders into the target, and the
 +    // bridge copies it out on the same queue. A camera whose bridge has
 +    // stopped sends clients nothing either.
-+    if (Bridge.IsValid() && HasActorBegunPlay() && !IsPendingKill())
++    if (!Bridge.IsValid() || !HasActorBegunPlay() || IsPendingKill())
 +    {
-+      EnqueueRenderSceneImmediate();
-+      const double Seconds = GetEpisode().GetElapsedGameTime();
-+      Bridge->Capture(*CaptureRenderTarget, FCarlaEngine::GetFrameCounter(), uint64(Seconds * 1e6 + 0.5));
++      return;
 +    }
++    // A listening client also ticks this camera, and the bridge can lose
++    // interest mid-tick. Without rendering there is no picture to copy.
++    if (!Bridge->IsWanted() || GetEpisode().GetSettings().bNoRenderingMode)
++    {
++      return;
++    }
++    if (CaptureRenderTarget == nullptr)
++    {
++      UE_LOG(LogCarla, Error, TEXT("MoQ bridge camera for %s stopped: it lost its render target"), *BridgeStream);
++      CloseBridge();
++      return;
++    }
++    EnqueueRenderSceneImmediate();
++    const double Seconds = FMath::Max(GetEpisode().GetElapsedGameTime(), 0.0);
++    Bridge->Capture(*CaptureRenderTarget, FCarlaEngine::GetFrameCounter(), uint64(Seconds * 1e6 + 0.5));
 +    return;
 +  }
    FPixelReader::SendPixelsInRenderThread<ASceneCaptureCamera, FColor>(*this);
