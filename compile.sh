@@ -94,7 +94,7 @@ fi
 grep -Fq make_work_guard "$installed"
 
 # The RPC suite lives in the client configuration, which builds against the same
-# header. The patch's regression fails without it.
+# header. The patch's regressions fail without it.
 step "testing LibCarla RPC"
 bash "$carla/Util/BuildTools/BuildLibCarla.sh" --client --release
 "$carla/PythonAPI/carla/dependencies/test/libcarla_test_client_release" --gtest_filter='rpc.*'

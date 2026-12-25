@@ -57,9 +57,12 @@ loops over `Server.RunSome(1u)` until the next synchronous tick cue, and
 `carla::rpc::Server::SyncRunFor` resets its Asio context and calls
 `run_for(1ms)` with no outstanding work guard. An empty context returns
 immediately, so the game thread busy-spins between the worker's ticks. The patch
-adds a slice-local [work guard](https://www.boost.org/doc/libs/1_84_0/doc/html/boost_asio/reference/io_context.html),
-so each slice waits out its existing time budget for RPC arrivals, plus a
-regression in CARLA's RPC suite that fails without it.
+adds a slice-local [work guard](https://www.boost.org/doc/libs/1_84_0/doc/html/boost_asio/reference/io_context.html)
+and `run_one_until`, so an idle slice sleeps until the first RPC arrives or its
+time budget ends. It then drops the guard and drains whatever else is queued
+within the same budget, so a tick cue starts its frame at once instead of
+waiting out the slice. CARLA's RPC suite gains a regression for each part: an
+idle slice waits, an RPC wakes it, and a queue of RPCs cannot outlast it.
 
 Measured with `-nullrhi`, process and game-thread CPU from `/proc` jiffies after
 a 30 s warmup:
@@ -130,7 +133,7 @@ Unreal compiles the copy of `rpc/Server.h` that `BuildLibCarla.sh --server`
 installs into `Plugins/Carla/CarlaDependencies`, not LibCarla's source, so
 editing the source alone rebuilds the old behavior. `compile.sh` applies the
 patch before that install and fails unless the installed header matches, then
-runs the RPC suite, including the patch's `idle_sync_slice_waits_for_work`.
+runs the RPC suite, including the patch's regressions.
 CARLA reports the version of a `ue4/<release>` branch and otherwise its short
 hash, which the worker refuses as a mismatch, so the checkout sits on
 `ue4/0.9.16`.
