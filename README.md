@@ -64,17 +64,19 @@ within the same budget, so a tick cue starts its frame at once instead of
 waiting out the slice. CARLA's RPC suite gains a regression for each part: an
 idle slice waits, an RPC wakes it, and a queue of RPCs cannot outlast it.
 
-Measured with `-nullrhi`, process and game-thread CPU from `/proc` jiffies after
-a 30 s warmup:
+Measured with `-nullrhi`, stock and patched servers side by side on one host,
+process and game-thread CPU from `/proc` jiffies after a 30 s warmup:
 
 | State | Stock process | Stock game thread | Patched process | Patched game thread |
 | --- | --- | --- | --- | --- |
-| No client, 30 s | 133.1% | 90.3% | 33.6% | 21.8% |
-| Rendering parked, 30 s | 133.2% | 89.9% | 28.1% | 17.7% |
-| Synchronous 30 ticks/s, 10 s | 101.3% | | 4.4% | |
+| No client, 30 s | 128.5% | 89.6% | 24.9% | 17.6% |
+| Rendering parked, 30 s | 126.2% | 87.2% | 26.3% | 18.4% |
+| Synchronous 30 ticks/s, 20 s | 100.3% | 99.2% | 3.3% | 2.0% |
 
-Both advanced all 300 synchronous frames; mean tick RPC went from 0.47 to
-1.14 ms, maximum 0.72 to 1.90 ms. Unreal's own frame caps (`-fps=30`,
+Both advanced all 600 synchronous frames. `world.tick()` took 0.48 ms on average
+stock and 0.55 ms patched (95th percentile 0.71 and 0.84 ms); waiting out the
+whole slice, as this patch once did, took 1.06 ms (1.66 ms).
+Unreal's own frame caps (`-fps=30`,
 `t.MaxFPS 30`) do not bound the idle server: CARLA's loop overrides both.
 
 The GPU video bridge is three pieces on the same revisions:
