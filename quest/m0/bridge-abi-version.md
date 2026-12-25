@@ -29,7 +29,3 @@ across `moq-dev/carla` and `moq-dev/moq`. Wire: none.
   to `demo/carla/bridge/include/carla_bridge.h` and `src/ffi.rs` in
   [moq-dev/moq#14100](https://github.com/moq-dev/moq/issues/14100) so both
   header copies stay byte-identical for `build.sh`.
-
-## Related
-
-- [Add offline C/C++ ABI checks and mock-RHI plugin tests to CI](/quest/m0/offline-plugin-tests.md)
