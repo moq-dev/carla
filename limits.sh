@@ -12,7 +12,7 @@ meminfo="${1:-/proc/meminfo}"
 min() {
     local least="$1" value
     for value in "$@"; do
-        ((value >= least)) || least="$value"
+        if ((value < least)); then least="$value"; fi
     done
     echo "$least"
 }
