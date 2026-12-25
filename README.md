@@ -75,8 +75,7 @@ process and game-thread CPU from `/proc` jiffies after a 30 s warmup:
 
 Both advanced all 600 synchronous frames. `world.tick()` took 0.48 ms on average
 stock and 0.55 ms patched (95th percentile 0.71 and 0.84 ms); waiting out the
-whole slice, as this patch once did, took 1.06 ms (1.66 ms).
-Unreal's own frame caps (`-fps=30`,
+whole slice instead took 1.06 ms (1.66 ms). Unreal's own frame caps (`-fps=30`,
 `t.MaxFPS 30`) do not bound the idle server: CARLA's loop overrides both.
 
 The GPU video bridge is three pieces on the same revisions:
