@@ -30,7 +30,3 @@ Settled in the 2026-12-25 audit (maintainer authorized decisions):
   in `README.md`.
 
 Public API: none. Wire: none.
-
-## Related
-
-- [Harden MoqBridge Vulkan RHI sync, bounds, and teardown](/quest/m0/plugin-vulkan-safety.md) - adds the safety guards this harness verifies offline

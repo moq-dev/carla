@@ -25,13 +25,17 @@ public:
       const UTextureRenderTarget2D &Target,
       FString &OutError);
 
-  /// Closes the source, which waits for the encoders, then waits for each
-  /// slot's last copy and frees them. Game thread, with no capture pending:
-  /// flush rendering commands before dropping the last reference.
+  /// Frees nothing: call `Close` first, or the source and its slots leak.
   virtual ~IMoqBridgeCamera() = default;
 
+  /// Flush the captures still queued, close the source, which waits for the
+  /// encoders, then wait for each slot's last copy and free it. A copy that
+  /// never finishes leaks its slot instead. Game thread. The camera then wants
+  /// and captures nothing, and closing it again does nothing.
+  virtual void Close() = 0;
+
   /// Whether the bridge wants this camera's pictures now: render only if so.
-  /// False once the camera has failed.
+  /// False once the camera has failed or closed. Game thread.
   virtual bool IsWanted() const = 0;
 
   /// Why the camera stopped, or empty while it works.
