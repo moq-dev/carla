@@ -48,8 +48,15 @@ Settled in the 2026-12-25 audit (maintainer authorized decisions):
     in `FVulkanDevice::CreateDevice`, and reject an all-zero `deviceUUID` in
     `FMoqBridgeCamera::Init()`.
   - Replace `UINT64_MAX` in `~FMoqBridgeCamera()`'s `WaitSemaphores` call with
-    a bounded timeout (e.g. 5 s, logging an error on timeout/device-loss) so
-    `EndPlay` cannot hang past systemd's stop timeout.
+    a bounded timeout (e.g. 5 s). Destroy a slot's semaphore, image, and memory
+    only when the wait returns `VK_SUCCESS` or `VK_ERROR_DEVICE_LOST`; on
+    `VK_TIMEOUT` (or another non-device-lost error), log an error and leak that
+    slot's Vulkan handles (and its command pool) rather than freeing in-flight
+    GPU resources. Note that `Api.Close(Source)` runs earlier and its
+    worker-stall deadlock is tracked separately in
+    [moq-dev/moq#14097](https://github.com/moq-dev/moq/issues/14097), while
+    `Device->WaitUntilIdle()` remains the fallback only when `bUnsignaledCopy`
+    is set.
   - Add an explicit game-thread `Close()` on `IMoqBridgeCamera` (or make
     `bUnsignaledCopy` / `Slot.Signaled` safe and enforce explicit teardown)
     rather than relying on `check(IsInGameThread())` (compiled out in Shipping)

@@ -37,9 +37,13 @@ Settled in the 2026-12-25 audit (maintainer authorized decisions):
     patch cleanly resets the previously-patched files and applies the new patch
     while still refusing unrecorded hand-edits; cover this path in
     `sources.test.sh`.
-  - Allow `checkout.sh` to shallow-fetch an updated `$rev` in-place when the
-    cached checkout is clean instead of refusing it and forcing a 40 GB
-    re-clone.
+  - Allow `checkout.sh` (or a pre-checkout reset helper sharing `sources.sh`'s
+    recorded patch-hash stamp) to update a cached checkout to a new `$rev`
+    in-place via shallow fetch whenever the checkout holds only the build's
+    recorded patches, scripted edits, and overlay (resetting those build-owned
+    changes before fetching and re-applying via `sources.sh`), while still
+    refusing any checkout carrying unrecorded edits. Cover this rev-bump flow
+    in `sources.test.sh`.
 - **Container hygiene & closing `#6` (`builder.Containerfile`,
   `runtime.Containerfile`, `build.sh`, `.containerignore`):**
   - Split `libcarla_bridge.so` into its own final `COPY` layer in
