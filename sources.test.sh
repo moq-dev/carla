@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Offline test for sources.sh and checkout.sh against throwaway git repos: a
 # cached checkout with edits the build does not make is refused, the patches
-# apply once and re-run cleanly, an overlay is kept identical, and a failed
-# fetch leaves nothing behind that blocks the next attempt.
+# apply once, re-run cleanly and can be updated in place, an overlay is kept
+# identical, a cached checkout moves to a new commit, and a failed fetch leaves
+# nothing behind that blocks the next attempt.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tmp=$(mktemp -d)
@@ -70,12 +71,14 @@ grep -q guard "$tmp/co/LibCarla/source/carla/rpc/Server.h" || fail "patch was no
 grep -q bridge "$tmp/co/Unreal/CarlaUE4/Source/Sensor.cpp" || fail "second patch was not applied"
 cmp -s "$plugin/Private/Camera.cpp" "$tmp/co/$dest/Private/Camera.cpp" || fail "overlay was not copied"
 printf 'url=new\n' >"$tmp/co/Util/BuildTools/Setup.sh"
-touch -d 2000-01-01 "$tmp/co/$dest/Plugin.Build.cs"
+kept=("$dest/Plugin.Build.cs" Util/BuildTools/Setup.sh Unreal/CarlaUE4/Source/Sensor.cpp)
+(cd "$tmp/co" && touch -d 2000-01-01 "${kept[@]}")
 sources "$patch" "$camera"
-grep -qx 'url=old' "$tmp/co/Util/BuildTools/Setup.sh" || fail "scripted file was not reset"
-# An unchanged overlay file keeps its timestamp, so Unreal does not rebuild it.
-[[ "$(stat -c %Y "$tmp/co/$dest/Plugin.Build.cs")" == "$(date -d 2000-01-01 +%s)" ]] ||
-    fail "an unchanged overlay file was rewritten"
+grep -qx 'url=new' "$tmp/co/Util/BuildTools/Setup.sh" || fail "scripted edit was lost"
+# Unchanged files keep their timestamps, so Unreal does not rebuild them.
+for file in "${kept[@]}"; do
+    [[ "$(stat -c %Y "$tmp/co/$file")" == "$(date -d 2000-01-01 +%s)" ]] || fail "unchanged $file was rewritten"
+done
 
 # The overlay follows its source: a changed file is copied, a removed one goes.
 printf 'camera v2\n' >"$plugin/Private/Camera.cpp"
@@ -90,10 +93,30 @@ sources "$patch"
 sources "$patch" "$camera"
 grep -q bridge "$tmp/co/Unreal/CarlaUE4/Source/Sensor.cpp" || fail "a new patch was not applied to a cached checkout"
 
-# Without the camera patch, its edit is one the build does not make.
-if bash "$here/sources.sh" "$tmp/co" --scripted Util/BuildTools/Setup.sh \
-    --scripted Unreal/CarlaUE4/CarlaUE4.uproject \
-    --scripted Unreal/CarlaUE4/Plugins/CarlaTools/CarlaTools.uplugin "$patch" 2>"$tmp/err"; then
+# An updated patch replaces the version an earlier run applied, and only that.
+updated="$tmp/updated.patch"
+sed 's/^+bridge$/+bridge v2/' "$camera" >"$updated"
+sources "$patch" "$updated"
+printf 'sensor\nbridge v2\n' | cmp -s - "$tmp/co/Unreal/CarlaUE4/Source/Sensor.cpp" ||
+    fail "an updated patch did not replace the old one"
+grep -q guard "$tmp/co/LibCarla/source/carla/rpc/Server.h" || fail "updating one patch lost another"
+
+# A hand edit on top of an outdated patch is still refused, and kept.
+printf 'by hand\n' >>"$tmp/co/Unreal/CarlaUE4/Source/Sensor.cpp"
+if sources "$patch" "$camera" 2>"$tmp/err"; then
+    fail "replaced a patched file with extra edits"
+fi
+grep -q Sensor.cpp "$tmp/err" || fail "refusal did not name the edited file"
+grep -qx 'by hand' "$tmp/co/Unreal/CarlaUE4/Source/Sensor.cpp" || fail "a refused edit was discarded"
+
+# A dropped patch goes, but only one an earlier run recorded applying.
+fresh
+sources "$patch" "$camera"
+sources "$patch"
+grep -q bridge "$tmp/co/Unreal/CarlaUE4/Source/Sensor.cpp" && fail "a dropped patch was kept"
+sources "$patch" "$camera"
+rm -r "$tmp/co/.git/moq-build"
+if sources "$patch" 2>"$tmp/err"; then
     fail "accepted a patch it was not given"
 fi
 grep -q Sensor.cpp "$tmp/err" || fail "refusal did not name the patched file"
@@ -131,5 +154,52 @@ bash "$here/checkout.sh" "$tmp/fetched" "file://$repo" "$rev"
 [[ "$(git -C "$tmp/fetched" rev-parse HEAD)" == "$rev" ]] || fail "retry did not check out $rev"
 # Already at the commit: left alone.
 bash "$here/checkout.sh" "$tmp/fetched" "file://$tmp/missing" "$rev"
+
+# A new commit moves a cached checkout in place: the build's own edits are
+# reset and applied again, its overlay and outputs stay.
+printf 'sensor v2\n' >"$repo/Unreal/CarlaUE4/Source/Sensor.cpp"
+printf 'url=v2\n' >"$repo/Util/BuildTools/Setup.sh"
+git -C "$repo" commit -qam bump
+bump=$(git -C "$repo" rev-parse HEAD)
+printf -- '--- a/%s\n+++ b/%s\n@@ -1 +1,2 @@\n sensor v2\n+bridge\n' \
+    Unreal/CarlaUE4/Source/Sensor.cpp{,} >"$camera.bump"
+rm -rf "$tmp/co"
+mv "$tmp/fetched" "$tmp/co"
+sources "$patch" "$camera"
+printf 'url=new\n' >"$tmp/co/Util/BuildTools/Setup.sh"
+printf 'object\n' >"$tmp/co/output.o"
+
+# Not over an edit the build did not make, tracked or untracked.
+move() {
+    bash "$here/checkout.sh" "$tmp/co" "$1" "$bump" 2>"$tmp/err"
+}
+server="$tmp/co/LibCarla/source/carla/rpc/Server.h"
+cp "$server" "$tmp/server"
+printf '// by hand\n' >>"$server"
+move "file://$repo" && fail "moved a checkout with a hand edit"
+grep -q Server.h "$tmp/err" || fail "refusal did not name the edited file"
+grep -qx '// by hand' "$server" || fail "a refused move discarded a hand edit"
+cp "$tmp/server" "$server"
+printf 'stray\n' >"$tmp/co/Unreal/CarlaUE4/Source/Stray.cpp"
+move "file://$repo" && fail "moved a checkout with an untracked source file"
+grep -q Stray.cpp "$tmp/err" || fail "refusal did not name the untracked file"
+rm "$tmp/co/Unreal/CarlaUE4/Source/Stray.cpp"
+
+# A failed fetch does not block the next attempt here either.
+move "file://$tmp/missing" && fail "moved to a commit it could not fetch"
+move "file://$repo" || fail "did not move a checkout holding only the build's edits: $(<"$tmp/err")"
+[[ "$(git -C "$tmp/co" rev-parse HEAD)" == "$bump" ]] || fail "the move did not check out $bump"
+grep -qx 'url=v2' "$tmp/co/Util/BuildTools/Setup.sh" || fail "a scripted edit outlived the move"
+[[ -e "$tmp/co/output.o" && -e "$tmp/co/$dest/Plugin.Build.cs" ]] || fail "the move dropped build outputs"
+sources "$patch" "$camera.bump"
+printf 'sensor v2\nbridge\n' | cmp -s - "$tmp/co/Unreal/CarlaUE4/Source/Sensor.cpp" ||
+    fail "the patch was not applied after the move"
+
+# A directory inside some other repository is not a checkout to move.
+mkdir "$repo/nested"
+if bash "$here/checkout.sh" "$repo/nested" "file://$repo" "$rev" 2>/dev/null; then
+    fail "moved the repository around a plain directory"
+fi
+[[ "$(git -C "$repo" rev-parse HEAD)" == "$bump" ]] || fail "a plain directory moved its enclosing repository"
 
 echo "sources.test.sh: ok"
