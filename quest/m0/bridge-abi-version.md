@@ -33,4 +33,3 @@ across `moq-dev/carla` and `moq-dev/moq`. Wire: none.
 ## Related
 
 - [Harden MoqBridge Vulkan RHI sync, bounds, and teardown](/quest/m0/plugin-vulkan-safety.md)
-- [Add offline C/C++ ABI checks and mock-RHI plugin tests to CI](/quest/m0/offline-plugin-tests.md)

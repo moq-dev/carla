@@ -13,32 +13,46 @@ engine fork at `e9d9e60c85f643e10eeb03f42f61554d18dcb30f`.
 ```text
 ├── build.sh                # entry point: the bridge library, CARLA, and the image
 ├── compile.sh              # the CARLA build, run inside the builder container
+├── preflight.sh            # refuses a host that cannot finish the build
+├── limits.sh               # sizes the build's memory cap and jobs for the host
+├── preflight.test.sh       # offline test for preflight.sh and limits.sh
 ├── checkout.sh             # fetches one pinned commit
 ├── sources.sh              # puts a checkout into exactly the build's source state
 ├── sources.test.sh         # offline test for checkout.sh and sources.sh
 ├── patches/                # the CARLA and engine patches
+├── patches.test.sh         # offline test that the patches parse
 ├── plugin/MoqBridge/       # the Unreal module that feeds the bridge
+├── plugin.test.sh          # offline test for the module and the C ABI header
+├── tests/plugin/           # its tests, mock Unreal headers and GPU model
 └── include/carla_bridge.h  # the bridge's C ABI, shared with moq
 ```
 
 ## Building
 
-Needs a Linux host with `bash`, `git`, `git-lfs`, `gh`, and rootless `podman`,
-plus a moq checkout for the bridge library:
+Building needs an x86-64 Linux host, but no GPU:
+
+- `bash`, `git`, `git-lfs`, `gh`, and rootless `podman`.
+- 16 GB of RAM or more. The build caps its memory at three quarters of RAM, up
+  to 36 GB, and runs fewer compilers on a smaller host, so 64 GB and 12 cores
+  build at full speed.
+- About 60 GB of disk: 40 GB in `~/.cache/moq-carla-build` and 20 GB of images
+  in podman's storage.
+- A GitHub account linked to an Epic Games account, since GitHub serves
+  `CarlaUnreal/UnrealEngine` to no other. Connect it on Epic's
+  [connections page](https://www.epicgames.com/account/connections), accept the
+  emailed invitation to the
+  [EpicGames organization](https://github.com/orgs/EpicGames/invitation), and
+  sign in with `gh auth login`.
+
+`build.sh` checks the tools, engine access, and free disk before it fetches
+anything. Give it a moq checkout for the bridge library:
 
 ```bash
 ./build.sh ~/src/moq   # prints the image tag
 ```
 
-Pin the printed tag as `CARLA_IMAGE` in `~/.config/moq/carla.env`, then run the
-simulator from the moq checkout with `just carla server`; see moq's
-`demo/carla/README.md`. The worker refuses a simulator without the bridge by
-name.
-
-The engine is Epic-gated: GitHub serves `CarlaUnreal/UnrealEngine` only to
-accounts linked to an Epic account, and the build fetches it through `gh`. It
-needs about 40 GB and takes roughly 20 minutes cold on a 32-core machine, most
-of it the Shipping build. Private engine sources and generated binaries are not
+A cold build takes roughly 20 minutes on a 32-core machine, most of it the
+Shipping build. Private engine sources and generated binaries are not
 distributed here.
 
 Re-running rebuilds only what changed, in `$CARLA_BUILD`
@@ -53,7 +67,55 @@ Re-running rebuilds only what changed, in `$CARLA_BUILD`
   the build did not make are refused, never compiled or discarded.
 - `--force-carla` compiles CARLA regardless, its dependencies from scratch.
 
-`./sources.test.sh` runs without CARLA, a GPU, or the network. Pull requests run no CI, so run it and `shellcheck ./*.sh` before pushing.
+## Running
+
+The simulator needs an NVIDIA GPU, the only kind the bridge encodes on:
+
+- 8 GB of VRAM. The demo runs CARLA at Epic quality, which takes about 5.5 GB.
+- Driver 535 or newer: the bridge is built against CUDA 12.2 and NVENC API 12.1.
+- NVENC with a session for each rendition being watched, so up to four for the
+  demo's two trucks. GeForce cards
+  [allow 12 at once](https://developer.nvidia.com/video-encode-decode-support-matrix)
+  across the whole machine, and fewer on older drivers.
+
+Pass the printed tag to the simulator from the moq checkout:
+
+```bash
+CARLA_IMAGE=<tag> just carla server
+```
+
+`just carla server` reads `CARLA_IMAGE` only from its environment. Without it,
+it pulls the stock CARLA image, which the worker refuses. The systemd service
+instead reads `CARLA_IMAGE=<tag>` from `~/.config/moq/carla.env`. moq's
+[`demo/carla/README.md`](https://github.com/moq-dev/moq/blob/main/demo/carla/README.md)
+covers the service, the GPU's container setup, and the rest of the demo.
+
+## Testing
+
+```bash
+just ci
+```
+
+It runs every offline check, without CARLA, Epic access, or a GPU: ShellCheck,
+the `*.test.sh` scripts, and through them the C11 and C++17 header checks and
+the plugin tests. It needs [`just`](https://github.com/casey/just), ShellCheck
+and a C and C++ compiler with the address and undefined-behavior sanitizers
+(`gcc` or `clang`), and takes the last two from nixpkgs when they are missing
+and Nix is installed.
+
+Pull requests run no CI, so have Git run it before every push:
+
+```bash
+git config core.hooksPath .githooks
+```
+
+`./plugin.test.sh <name>` runs only the plugin tests whose name contains
+`<name>`. They compile the module's real sources against the mock Unreal
+headers in `tests/plugin/unreal`, which declare only what the module uses:
+using more of Unreal means adding it there. A modeled GPU and bridge check every
+image layout, queue ownership transfer, timeline value and object lifetime. They
+cannot show that the module matches the real engine or a driver; only the image
+build and a run on the GPU do.
 
 ## The shared header
 
@@ -109,9 +171,9 @@ The GPU video bridge is three pieces on the same revisions:
   timeline-semaphore feature into `FVulkanDevice::CreateDevice` when its
   extension is enabled, which no plugin hook reaches.
 
-The plugin compiles only inside this build. moq's
-`demo/carla/bridge/tests/standin` is a Vulkan stand-in for it, which tests the
-bridge on an NVIDIA host without CARLA.
+The plugin links only inside this build; `plugin.test.sh` tests its sources
+offline. moq's `demo/carla/bridge/tests/standin` is a Vulkan stand-in for it,
+which tests the bridge on an NVIDIA host without CARLA.
 
 ## What the build does
 
@@ -135,8 +197,9 @@ connection) never blocks the next run. A cached checkout may hold only its
 patches, the module and the build's own scripted edits: [`sources.sh`](sources.sh)
 refuses anything else rather than compile it into an image labelled as this
 build. The build may share its host with a running simulator, so it runs at idle
-CPU and I/O priority under a memory cap; `NINJA_JOBS`, `UE_JOBS` and
-`BUILD_MEMORY` tune it.
+CPU and I/O priority under a memory cap. [`limits.sh`](limits.sh) sizes the cap
+and the compiler jobs from the host's RAM and cores; `BUILD_MEMORY`,
+`NINJA_JOBS` and `UE_JOBS` override them.
 
 Unreal compiles the copy of `rpc/Server.h` that `BuildLibCarla.sh --server`
 installs into `Plugins/Carla/CarlaDependencies`, not LibCarla's source, so

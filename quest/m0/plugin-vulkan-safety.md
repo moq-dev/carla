@@ -68,5 +68,4 @@ blocking on `moq-dev/moq`).
 
 ## Related
 
-- [Add offline C/C++ ABI checks and mock-RHI plugin tests to CI](/quest/m0/offline-plugin-tests.md) - exercises these guards offline
 - [Add runtime ABI version check to carla_bridge.h and MoqBridge](/quest/m0/bridge-abi-version.md) - adds runtime C ABI checking in `LoadApi`

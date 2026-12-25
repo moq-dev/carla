@@ -6,6 +6,11 @@
 # nothing behind that blocks the next attempt.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# A hook in a linked worktree exports GIT_DIR, which would point every git call
+# below at the real repository instead of the throwaway ones.
+while read -r variable; do
+    unset "$variable"
+done < <(git rev-parse --local-env-vars)
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
