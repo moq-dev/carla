@@ -55,6 +55,18 @@ A cold build takes roughly 20 minutes on a 32-core machine, most of it the
 Shipping build. Private engine sources and generated binaries are not
 distributed here.
 
+Re-running rebuilds only what changed, in `$CARLA_BUILD`
+(`~/.cache/moq-carla-build` by default):
+
+- A change to the bridge library alone reuses the compiled CARLA. Pass
+  `--bridge-only` to fail instead of compiling CARLA when its inputs changed too.
+- A plugin or patch edit recompiles the Unreal modules it touches. CARLA's
+  dependencies, LibCarla, and OSM2ODR each rebuild only when their own inputs
+  change.
+- A new pinned commit in `build.sh` moves the cached checkout in place. Edits
+  the build did not make are refused, never compiled or discarded.
+- `--force-carla` compiles CARLA regardless, its dependencies from scratch.
+
 ## Running
 
 The simulator needs an NVIDIA GPU, the only kind the bridge encodes on:
