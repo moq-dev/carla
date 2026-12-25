@@ -18,7 +18,7 @@ warnings=(-Wall -Wextra -Werror)
 "$cc" -fsyntax-only -x c -std=c11 "${warnings[@]}" "$header"
 "$cxx" -fsyntax-only -x c++ -std=c++17 "${warnings[@]}" "$header"
 
-flags=("${warnings[@]}" -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -DMOQBRIDGE_API=
+flags=("${warnings[@]}" -g -O1 '-fsanitize=address,undefined' -fno-sanitize-recover=all -DMOQBRIDGE_API=
     -I"$tests" -I"$tests/unreal" -I"$here/include" -I"$here/plugin/MoqBridge/Public")
 
 # The library the plugin loads, then one missing each entry point in turn,
