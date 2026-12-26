@@ -21,24 +21,24 @@ every retry, `builder.Containerfile` edits invalidate dependent CARLA stages,
     `"${run}_clean"` hook (checked via `declare -F "${run}_clean" >/dev/null`)
     when rebuilding, then write `"started $key"` to `$stamp` **before** calling
     `"$run"`, removing the `$rebuild` global. Move `carla_dependencies`'s
-    `rm -f`/`rm -rf` wipe into `carla_dependencies_clean()` so an interrupted
-    rebuild cleans once and resumes on retry.
+    `rm -f`/`rm -rf` wipe — plus `"$project/Intermediate"` and
+    `"$project"/Plugins/*/Intermediate` (covering `Carla` and `StreetMap` added
+    by `BuildUE4Plugins.sh`) — into `carla_dependencies_clean()` so a rebuild or
+    `--force-carla` cleans all stale dependencies and Unreal intermediates once
+    before writing `"started $key"` and resumes cleanly on retry (not UE4
+    `Build.sh -Clean`, which cleans and exits without building).
   - In `build.sh`, remove `"$carla_stamp"` right before starting the CARLA
     compile branch (`build.sh:113`) so an interrupted `--force-carla` run cannot
     leave the previous build's `$carla_stamp` behind: a plain retry
-    (`./build.sh <moq>`) then re-enters `compile.sh` and resumes from the
-    `"started $key"` stamps instead of falsely reusing the old executable.
-- **Fix stage invalidation, `--force-carla`, and `podman build` logging (`compile.sh:126-170`, `build.sh:78-83, 121, 137`)**:
+    (`./build.sh <moq>`) then re-enters `compile.sh`, resumes from the
+    `"started $key"` stamps, and compiles Unreal cleanly without reusing stale
+    objects or tagging the old executable.
+- **Fix stage invalidation and `podman build` logging (`compile.sh:126-140`, `build.sh:78-83, 121, 137`)**:
   - Include `"$(sha256sum </src/builder.Containerfile)"` in `compile.sh`'s
     `dependencies` array so editing `builder.Containerfile` (which `build.sh:81`
     already hashes into `carla_inputs`) invalidates `carla_dependencies`,
     `libcarla`, and `osm2odr_and_streetmap` and runs `carla_dependencies_clean()`
-    to wipe stale outputs in `$carla/Build`.
-  - When `FORCE_CARLA=1`, remove `"$project/Intermediate"` and
-    `"$project"/Plugins/*/Intermediate` (covering `Carla` and `StreetMap` added
-    by `BuildUE4Plugins.sh`) before invoking UE4 `Build.sh` (`compile.sh:165-170`)
-    so `--force-carla` recompiles Unreal cleanly in one `Build.sh` call (not
-    `-Clean`, which in UE4.26 cleans and exits without building).
+    to wipe stale outputs in `$carla/Build` and Unreal `Intermediate` dirs.
   - At `build.sh:121` and `build.sh:137`, drop `-q` and `>/dev/null` from both
     `podman build` calls and pipe `9>&- 2>&1 | tee -a "$log" >&2` (matching the
     existing `podman run` lines) so build failures are captured in `$work/logs/`
