@@ -71,7 +71,8 @@ Re-running rebuilds only what changed, in `$CARLA_BUILD`
 
 The simulator needs an NVIDIA GPU, the only kind the bridge encodes on:
 
-- 8 GB of VRAM. The demo runs CARLA at Epic quality, which takes about 5.5 GB.
+- 8 GB of VRAM at the default Epic quality, which takes about 5.5 GB. Set
+  `CARLA_QUALITY_LEVEL=Low` for CARLA's other quality level on smaller GPUs.
 - Driver 535 or newer: the bridge is built against CUDA 12.2 and NVENC API 12.1.
 - NVENC with a session for each rendition being watched, so up to four for the
   demo's two trucks. GeForce cards
@@ -84,11 +85,15 @@ Pass the printed tag to the simulator from the moq checkout:
 CARLA_IMAGE=<tag> just carla server
 ```
 
-`just carla server` reads `CARLA_IMAGE` only from its environment. Without it,
-it pulls the stock CARLA image, which the worker refuses. The systemd service
-instead reads `CARLA_IMAGE=<tag>` from `~/.config/moq/carla.env`. moq's
+`just carla server` also reads `CARLA_*` settings (including `CARLA_IMAGE` and
+`CARLA_QUALITY_LEVEL`) from the same `carla.env` the systemd service uses:
+`$CARLA_CONFIG_DIR/carla.env` when set, else
+`${XDG_CONFIG_HOME:-~/.config}/moq/carla.env`. A variable already in the
+environment wins. Without `CARLA_IMAGE` in either, it pulls the stock CARLA
+image, which the worker refuses. moq's
 [`demo/carla/README.md`](https://github.com/moq-dev/moq/blob/main/demo/carla/README.md)
-covers the service, the GPU's container setup, and the rest of the demo.
+covers `carla.env`, the service, the GPU's container setup, and the rest of the
+demo.
 
 ## Testing
 
