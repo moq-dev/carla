@@ -10,7 +10,7 @@ every retry, `builder.Containerfile` edits invalidate dependent CARLA stages,
 
 ## Plan
 
-- **Fix `stage()` wipe-loop on interrupted rebuilds (`compile.sh:28-46, 126-139`)**:
+- **Fix `stage()` wipe-loop on interrupted rebuilds (`compile.sh:28-46, 126-139`, `build.sh:113-131`)**:
   - When a stage's key changes or `FORCE_CARLA=1` is set, `stage()` currently
     writes `"rebuilding $key"` to `$stamp`. If `"$run"` fails partway (for
     example a transient download error in `Setup.sh`), the next retry sees
@@ -23,6 +23,11 @@ every retry, `builder.Containerfile` edits invalidate dependent CARLA stages,
     `"$run"`, removing the `$rebuild` global. Move `carla_dependencies`'s
     `rm -f`/`rm -rf` wipe into `carla_dependencies_clean()` so an interrupted
     rebuild cleans once and resumes on retry.
+  - In `build.sh`, remove `"$carla_stamp"` right before starting the CARLA
+    compile branch (`build.sh:113`) so an interrupted `--force-carla` run cannot
+    leave the previous build's `$carla_stamp` behind: a plain retry
+    (`./build.sh <moq>`) then re-enters `compile.sh` and resumes from the
+    `"started $key"` stamps instead of falsely reusing the old executable.
 - **Fix stage invalidation, `--force-carla`, and `podman build` logging (`compile.sh:126-170`, `build.sh:78-83, 121, 137`)**:
   - Include `"$(sha256sum </src/builder.Containerfile)"` in `compile.sh`'s
     `dependencies` array so editing `builder.Containerfile` (which `build.sh:81`
@@ -30,10 +35,10 @@ every retry, `builder.Containerfile` edits invalidate dependent CARLA stages,
     `libcarla`, and `osm2odr_and_streetmap` and runs `carla_dependencies_clean()`
     to wipe stale outputs in `$carla/Build`.
   - When `FORCE_CARLA=1`, remove `"$project/Intermediate"` and
-    `"$project/Plugins/Carla/Intermediate"` before invoking UE4 `Build.sh`
-    (`compile.sh:165-170`) so `--force-carla` recompiles Unreal cleanly in one
-    `Build.sh` call (not `-Clean`, which in UE4.26 cleans and exits without
-    building).
+    `"$project"/Plugins/*/Intermediate` (covering `Carla` and `StreetMap` added
+    by `BuildUE4Plugins.sh`) before invoking UE4 `Build.sh` (`compile.sh:165-170`)
+    so `--force-carla` recompiles Unreal cleanly in one `Build.sh` call (not
+    `-Clean`, which in UE4.26 cleans and exits without building).
   - At `build.sh:121` and `build.sh:137`, drop `-q` and `>/dev/null` from both
     `podman build` calls and pipe `9>&- 2>&1 | tee -a "$log" >&2` (matching the
     existing `podman run` lines) so build failures are captured in `$work/logs/`
@@ -62,3 +67,4 @@ Public API: none. C ABI / wire: unchanged.
 ## Related
 
 - [Fix preflight bridge-only/engine-rev checks and limits override bounds](/quest/m1/preflight-checkout-and-limits-hardening.md) - fixes `preflight.sh` and `limits.sh` around `build.sh`
+- [Replace scripted CARLA mutations with a declarative build-config patch](/quest/m1/declarative-carla-build-patch.md) - also edits `compile.sh`

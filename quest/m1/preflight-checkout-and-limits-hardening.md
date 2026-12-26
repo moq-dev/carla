@@ -4,8 +4,8 @@
 
 `preflight.sh` does not fail bridge-only rebuilds for missing CARLA tools or
 Epic access, catches missing Epic access on `engine_rev` bumps and low disk on
-`--force-carla` runs, and `limits.sh` rejects zero or invalid `BUILD_MEMORY` /
-job overrides.
+pruned-checkout rebuilds, and `limits.sh` rejects zero or invalid
+`BUILD_MEMORY` / job overrides.
 
 ## Plan
 
@@ -21,11 +21,12 @@ job overrides.
     `podman`; run the Epic `ls-remote` check whenever
     `$(git -C "$work/engine" rev-parse HEAD 2>/dev/null)` differs from
     `<engine rev>` (fixing `preflight.sh:21`'s `[[ ! -e "$work/engine" ]]`,
-    which skips auth verification on an `engine_rev` bump); and compute
-    `work_gb` from `du` without zeroing it merely because
-    `$work/out/CarlaUE4-Linux-Shipping` exists (fixing `--force-carla` and
-    pruned-checkout rebuilds). Keep `images_gb` simple (`runtime.Containerfile`'s
-    20 GB base image via `podman image exists`).
+    which skips auth verification on an `engine_rev` bump); and set `work_gb=0`
+    only when `$work/out/CarlaUE4-Linux-Shipping`, `$work/engine`, and
+    `$work/carla` all exist (keeping incremental edits on a finished workspace
+    unblocked while still checking `40 - du` when `$work/engine` or
+    `$work/carla` was pruned). Keep `images_gb` simple
+    (`runtime.Containerfile`'s 20 GB base image via `podman image exists`).
 - **Validate `limits.sh` overrides (`limits.sh:20-45`)**:
   - Require `BUILD_MEMORY` to be at least `1 GiB` (`mib >= 1024`), rejecting
     `BUILD_MEMORY=0` (which currently passes `numfmt` and tells Podman
@@ -48,8 +49,9 @@ job overrides.
 - **Offline tests (`preflight.test.sh`)**:
   - Update `preflight.test.sh` to the 1-or-3 argument interface and cover
     bridge-only mode without `git`/`git-lfs`/`gh`, `engine_rev` mismatch Epic
-    auth checking, `--force-carla` disk checking with an existing
-    `out/CarlaUE4-Linux-Shipping`, and `BUILD_MEMORY=0` / `BUILD_MEMORY=512m` /
+    auth checking, finished-workspace incremental builds (`out/` + `engine/` +
+    `carla/` present) vs pruned-checkout disk checking (`out/` present without
+    `engine/` or `carla/`), and `BUILD_MEMORY=0` / `BUILD_MEMORY=512m` /
     `NINJA_JOBS=0` / `UE_JOBS=abc` refusals.
 
 Public API: none. C ABI / wire: unchanged.

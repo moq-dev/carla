@@ -47,7 +47,8 @@ the worker fails cleanly instead of stalling, and guard against a zero
     extensions), redundant `vkGetPhysicalDeviceProperties` startup logging
     (UE4's `LogVulkanRHI` already logs GPU/driver info), per-frame format/sample
     checks (`Open()` already validates `PF_B8G8R8A8`), or empty
-    `-moq-bridge-library=` checks (`dlopen("")` already fails loudly).
+    `-moq-bridge-library=` checks (an empty path is still refused at the
+    `carla_bridge_abi_version` symbol check at `MoqBridgeCamera.cpp:96`).
     `FDeviceApi::Load` and `CreateSlot` already refuse unsupported devices on
     this NVIDIA-only demo.
 - **Offline mock-RHI tests (`tests/plugin/`)**:
