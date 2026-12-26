@@ -38,6 +38,13 @@ runner while preserving `./build.sh`'s exact external CLI and stdout contract.
     `--memory`, `nice -n 19 ionice -c3`, and `9>&-` across bridge and CARLA
     container runs). Delete the standalone root `limits.sh`, `preflight.sh`,
     and `checkout.sh` wrappers.
+  - Because sourced functions run inside the caller's shell (losing subprocess
+    `exit` isolation and Bash's `set -e` inside `if`/`!`/`||` contexts), every
+    function in `scripts/host-lib.sh` must use `return` rather than `exit`
+    (notably replacing `checkout.sh`'s `exit 0` early-success paths so cached
+    checkouts do not terminate `build.sh` early) and propagate every fallible
+    command explicitly with `|| return` so failure tests invoking
+    `if checkout_repo ...` cannot continue past a failed fetch.
   - Place container-side CARLA build scripts under `scripts/carla/`
     (`compile.sh`, `sources.sh`, and any stage helper extracted by
     `/quest/m0/build-stage-reproducibility-and-tests.md`).
@@ -60,26 +67,31 @@ runner while preserving `./build.sh`'s exact external CLI and stdout contract.
     `Config/OptionalModules.ini`, `CarlaUE4.uproject`,
     `Plugins/CarlaTools/CarlaTools.uplugin`, `Plugins/Carla/Carla.uplugin`).
   - Have `compile.sh` populate `/work/out/carla.staging` and atomically swap it
-    into `/work/out/carla` (also cleaning any legacy flat files left in
-    `/work/out/` from older workspaces) so removed overlay files never linger.
+    into `/work/out/carla`, and remove only the six named legacy flat CARLA
+    files (`CarlaUE4-Linux-Shipping`, `CarlaUE4-Linux-Shipping.sym`,
+    `OptionalModules.ini`, `CarlaUE4.uproject`, `CarlaTools.uplugin`,
+    `Carla.uplugin`) from `/work/out/` — leaving `/work/out/libcarla_bridge.so`
+    (which `build.sh` places there before running `compile.sh`) untouched.
   - Have `build.sh`'s `carla_state()` hash every file under `$work/out/carla`
     dynamically via sorted `find`, hash `$work/out/carla/Binaries/Linux/CarlaUE4-Linux-Shipping`
-    for the image tag/label, and pass `--build-arg BASE_IMAGE="$RUNTIME_BASE_IMAGE"`
+    for the image tag/label, update `run_preflight` and `preflight.test.sh`'s
+    finished-build fixture to `$work/out/carla/Binaries/Linux/CarlaUE4-Linux-Shipping`
+    (unless `/quest/m1/preflight-checkout-and-limits-hardening.md` has already
+    replaced that check), and pass `--build-arg BASE_IMAGE="$RUNTIME_BASE_IMAGE"`
     when building `runtime.Containerfile`.
   - Simplify `runtime.Containerfile` to `ARG BASE_IMAGE` / `FROM ${BASE_IMAGE}`
     and two declarative layers:
     1. `COPY --chown=carla:carla carla/ /workspace/CarlaUE4/`
     2. `COPY --chown=carla:carla libcarla_bridge.so /workspace/CarlaUE4/Binaries/Linux/`
        (last on its own so bridge-only rebuilds reuse the CARLA layer).
-- **Unify offline checks and add build recipes (`scripts/check.sh`, `justfile`, `.github/workflows/check.yml`)**:
+- **Unify offline checks (`scripts/check.sh`, `justfile`, `.github/workflows/check.yml`)**:
   - Add `scripts/check.sh` as the single check entrypoint invoked by both
     `just ci` (keeping `justfile`'s Nix fallback when `shellcheck` or `cc`/`c++`
     is absent from `PATH`) and `.github/workflows/check.yml`, linting every
     tracked shell script (`git ls-files -z '*.sh' | xargs -0 shellcheck`) so
     scripts under `scripts/` are never missed, and running every offline
-    `*.test.sh` suite from one authoritative list.
-  - Add `just build <moq>` and `just build-bridge <moq>` recipes to `justfile`
-    wrapping `./build.sh`.
+    `*.test.sh` suite from one authoritative list. Keep `./build.sh` as the
+    single build entrypoint rather than adding duplicate `just` build wrappers.
 - **Update offline tests and docs (`preflight.test.sh`, `sources.test.sh`, `build.test.sh`, `README.md`)**:
   - Update `preflight.test.sh` and `sources.test.sh` to source
     `scripts/host-lib.sh` and exercise `scripts/carla/sources.sh`.
@@ -89,8 +101,8 @@ runner while preserving `./build.sh`'s exact external CLI and stdout contract.
     does.
   - Update `README.md`'s layout tree and script references.
 
-Public API: `./build.sh` CLI/stdout and `just ci` unchanged; adds `just build`
-and `just build-bridge`. C ABI / wire: unchanged.
+Public API: `./build.sh` CLI/stdout and `just ci` unchanged. C ABI / wire:
+unchanged.
 
 ## Related
 

@@ -18,7 +18,11 @@ checks.
     for three static edits on the pinned CARLA commit
     `294096eb1c38eabf246e4f3a9cdab704e33a7f4c`:
     1. `Util/BuildTools/Setup.sh` (`LIBPNG_REPO` pointing at SourceForge's
-       `older-releases/${LIBPNG_VERSION}/` path),
+       `older-releases/${LIBPNG_VERSION}/` path, plus any upstream download
+       hardening added to `edit_setup()` by
+       `/quest/m0/build-stage-reproducibility-and-tests.md` if that quest lands
+       first — fold every `Setup.sh` edit `edit_setup()` performs at the time
+       this lands into the patch before deleting `edit_setup()`),
     2. `Unreal/CarlaUE4/CarlaUE4.uproject` (disabling `MDL` and `SimReady` via
        `enable_simready_to_uproject.py`; `enable_carsim_to_uproject.py` is
        already a no-op because `CarSim` is `"Enabled": false` at this commit),
@@ -51,12 +55,15 @@ checks.
   - Refuse any unrecorded hand edit to `Setup.sh`, `CarlaUE4.uproject`, or
     `CarlaTools.uplugin` through the exact same `patched <sha256> <file>` check
     used for `rpc-idle-wait.patch` and `bridge-camera.patch`.
-- **Update offline tests (`sources.test.sh`, `patches.test.sh`)**:
+- **Update offline tests and docs (`sources.test.sh`, `patches.test.sh`, `README.md`)**:
   - Remove `--scripted` invocations from `sources.test.sh` and add offline
     tests covering one-time migration from both hashless `scripted <file>` and
     hashed `scripted <sha256> <file>` records, refusal of hand-edited
     config/build files, and validation of `patches/carla-build-config.patch`
     under `patches.test.sh`.
+  - Update `README.md` (`What the build does`) to include
+    `patches/carla-build-config.patch` and `config/OptionalModules.ini` and
+    remove references to "the build's own scripted edits".
 
 Public API: none. C ABI / wire: unchanged.
 

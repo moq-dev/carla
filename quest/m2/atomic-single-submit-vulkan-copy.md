@@ -7,8 +7,9 @@ camera copy in a single atomic `vkQueueSubmit` carrying its timeline wait,
 reacquire/copy/release barriers, and timeline signal together — eliminating
 prerecorded `SIMULTANEOUS_USE` reacquire command buffers, raw command injection
 into Unreal's private `FVulkanCmdBuffer`, `ECopy::Broken`, `bUnsignaledCopy`,
-and `Close()`'s `vkDeviceWaitIdle` fallback, while preventing Unreal's scene
-capture rendering from stalling behind the encoder's timeline semaphore.
+and `Close()`'s `vkDeviceWaitIdle` fallback, so a frame's own flushed capture
+no longer waits on its slot's timeline semaphore and unsignaled copies are
+unrepresentable.
 
 ## Plan
 
@@ -16,8 +17,8 @@ capture rendering from stalling behind the encoder's timeline semaphore.
   - Today `FMoqBridgeCamera::Submit()` runs three submissions per reused frame:
     1. a raw `vkQueueSubmit` waiting on `Slot.Timeline >= Acquired.wait` to run
        a prerecorded `VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT`
-       `Slot.Reacquire` command buffer (which stalls Unreal's scene capture
-       rendering in `CmdBuffer` behind the encoder),
+       `Slot.Reacquire` command buffer (which forces this frame's scene capture
+       rendering in `CmdBuffer` to wait behind the encoder),
     2. raw barriers and `vkCmdCopyImage` injected directly into Unreal's
        private `CmdBuffer->GetHandle()` and flushed via
        `Manager->SubmitActiveCmdBuffer()` with no timeline signal, and
@@ -40,14 +41,18 @@ capture rendering from stalling behind the encoder's timeline semaphore.
     recording from `CreateSlot()`.
   - Keep a small bounded recycler on the camera (`FreeCmds` plus `PendingCmds`
     holding `{VkCommandBuffer Cmd, VkSemaphore Timeline, uint64_t Ready}`):
-    - Before recording a copy, poll `PendingCmds` non-blockingly with
-      `vkGetSemaphoreCounterValueKHR`; move any buffer whose timeline has
-      reached `Ready` onto `FreeCmds`.
-    - Pop from `FreeCmds` (calling `vkResetCommandBuffer`), or allocate a fresh
-      command buffer from `Pool` if `FreeCmds` is empty and total allocated
-      buffers remain within a bounded ceiling (such as `SLOTS * 4`, failing
-      loud and cancelling the slot if a stalled queue exhausts the ceiling
-      rather than allocating without bound).
+    - At the start of `Copy()`, before calling `Api.Acquire()`, poll
+      `PendingCmds` non-blockingly with `vkGetSemaphoreCounterValueKHR`
+      (failing the camera if the query itself errors) and move any buffer whose
+      timeline has reached `Ready` onto `FreeCmds`.
+    - If `FreeCmds` is empty and total allocated buffers have reached the
+      bounded ceiling (such as `SLOTS * 4`) during a burst of skipped frames
+      while the GPU lags, drop this picture before calling `Api.Acquire()`
+      without calling `Fail()` (matching busy-slot frame drops so the camera
+      survives transient GPU backlogs with no wasted acquire/cancel round
+      trip).
+    - Inside `Submit()`, pop from `FreeCmds` (calling `vkResetCommandBuffer`)
+      or allocate a fresh command buffer from `Pool`.
 - **Single atomic wait+copy+signal `Submit()` (`plugin/MoqBridge/Private/MoqBridgeCamera.cpp`)**:
   - Under `CmdBuffer->GetOwner()->GetCS()`, keep all existing precondition
     checks (`Acquired.previous`, non-null active `CmdBuffer`, `HasBegun()`,
@@ -70,8 +75,8 @@ capture rendering from stalling behind the encoder's timeline semaphore.
   - Flush Unreal's active command buffer (`Manager->SubmitActiveCmdBuffer()`,
     `Manager->PrepareForNewActiveCommandBuffer()`,
     `Context.GetPendingGfxState()->Reset()`,
-    `Context.GetPendingComputeState()->Reset()`) so the scene capture executes
-    on `Queue` without waiting on `Slot.Timeline`.
+    `Context.GetPendingComputeState()->Reset()`) so this frame's own capture
+    submission executes ahead of the slot's timeline wait.
   - Submit the recorded copy command buffer in one `vkQueueSubmit` on `Queue`
     with `VkTimelineSemaphoreSubmitInfoKHR` carrying both the wait (when
     `!bFresh`, `Slot.Timeline >= Acquired.wait` at
@@ -92,18 +97,24 @@ capture rendering from stalling behind the encoder's timeline semaphore.
     `bLeaked` continues to skip `vkDestroyCommandPool` if any slot wait fails
     with a non-device-lost error).
   - Stop calling `CmdBuffer->GetHandle()`.
-- **Update mock GPU and offline tests (`tests/plugin/`)**:
+- **Update mock GPU, offline tests, and docs (`tests/plugin/`, `README.md`)**:
   - Model `vkGetSemaphoreCounterValueKHR`, `vkResetCommandBuffer`,
     `VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT`, and
     `VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT` in `MockVulkan.h`,
-    `VulkanRHIPrivate.h`, and `gpu.{h,cpp}` (validating that Unreal's capture
-    submission carries no timeline wait and the copy submission carries wait,
-    reacquire/copy/release commands, and signal atomically).
+    `VulkanRHIPrivate.h`, and `gpu.{h,cpp}` (validating that this frame's own
+    flushed capture batch precedes the copy batch with no timeline wait of its
+    own, and that the copy batch carries wait, reacquire/copy/release commands,
+    and signal atomically).
   - Replace `StopsWhenTheSignalIsNotQueued` with tests verifying failed
     `vkQueueSubmit` cancels the slot with zero in-flight GPU work, command
     buffers recycle cleanly across encoded/skipped/interleaved traffic,
-    exhausting the bounded command-buffer ceiling fails loud and cancels the
-    slot, and `Close()` still leaks `Pool` safely when `WaitForCopy` times out.
+    hitting the bounded command-buffer ceiling drops the frame before
+    `Api.Acquire()` without stopping the camera (so `SurvivesAnyInterleaving`
+    stays green under heavy skip bursts), and `Close()` still leaks `Pool`
+    safely when `WaitForCopy` times out.
+  - Update `README.md` (`The patches`) to describe the flushed capture plus
+    single atomic wait/reacquire/copy/release/signal submission instead of the
+    removed three-submission Unreal-command-buffer injection design.
 
 Public API: none. C ABI / wire: unchanged.
 

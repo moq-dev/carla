@@ -39,6 +39,12 @@ game-thread destruction and removing `CloseBridge()` boilerplate from
     `~FMoqBridgeCamera()` RAII to tear down partial `Init()` state on failure
     instead of calling `Camera->Close()` manually.
 - **Simplify `ASceneCaptureCamera` (`patches/bridge-camera.patch`)**:
+  - Include `MoqBridgeCamera.h` directly in `SceneCaptureCamera.h` (rather than
+    only forward-declaring `FMoqBridgeCamera`), because `TUniquePtr` requires
+    the complete type wherever `~ASceneCaptureCamera()` or Unreal's generated
+    `SceneCaptureCamera.gen.cpp` constructors instantiate its deleter;
+    `MoqBridgeCamera.h` pulls in only `CoreMinimal.h` and zero Vulkan/bridge
+    headers.
   - Replace `TSharedPtr<IMoqBridgeCamera, ESPMode::ThreadSafe> Bridge;` with
     `TUniquePtr<FMoqBridgeCamera> Bridge;` in `SceneCaptureCamera.h` and
     `SceneCaptureCamera.cpp`.
