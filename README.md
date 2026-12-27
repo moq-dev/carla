@@ -1,3 +1,6 @@
+> [!WARNING]
+> This repository has moved to [moq-dev/demos](https://github.com/moq-dev/demos/tree/main/carla) alongside the CARLA bridge, simulator worker, and web player, and is pending archival. Existing source and patch files remain here for historical reference.
+
 # CARLA with the MoQ GPU video bridge
 
 A source build of the [CARLA](https://carla.org) 0.9.16 simulator for
