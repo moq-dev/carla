@@ -320,6 +320,17 @@ namespace
     EXPECT_REFUSED(Rig, "the Vulkan device reports no UUID");
   }
 
+  TEST(RefusesADeviceWithoutADriverUuid)
+  {
+    Rig Rig;
+    Rig.Gpu.Id.driverUUID[0] = 0;
+    for (uint32 Index = 1; Index < VK_UUID_SIZE; ++Index)
+    {
+      Rig.Gpu.Id.driverUUID[Index] = 0;
+    }
+    EXPECT_REFUSED(Rig, "the Vulkan device reports no UUID");
+  }
+
   TEST(RefusesADeviceWithoutTheExtensions)
   {
     for (const char *Proc : {"vkGetMemoryFdKHR", "vkGetSemaphoreFdKHR", "vkWaitSemaphoresKHR"})
@@ -560,6 +571,12 @@ namespace
       Rig.Gpu.Active.bBegun = false;
       EXPECT_ABANDONED(Rig, "Unreal's active command buffer is not recording");
     }
+    {
+      Rig Rig;
+      EXPECT(Rig.Open());
+      Rig.Gpu.bNullActiveCmdBuffer = true;
+      EXPECT_ABANDONED(Rig, "Unreal has no active command buffer");
+    }
   }
 
   TEST(AbandonsAnUnknownPreviousUse)
@@ -755,6 +772,31 @@ namespace
     EXPECT(GMockLog.back().find("VkResult -4") != std::string::npos);
   }
 
+  TEST(HandlesAnUnsignaledCopyDuringClose)
+  {
+    for (const VkResult Idle : {VK_SUCCESS, VK_ERROR_DEVICE_LOST, VK_TIMEOUT})
+    {
+      Rig Rig;
+      EXPECT(Rig.Open());
+      Rig.Gpu.FailCall("vkQueueSubmit", VK_ERROR_OUT_OF_DEVICE_MEMORY);
+      Rig.Frame(1);
+      const std::size_t Opened = Rig.Gpu.Leaked().size();
+      Rig.Gpu.FailCall("vkDeviceWaitIdle", Idle);
+      Rig.bLeaks = Idle == VK_TIMEOUT;
+      Rig.Close();
+      EXPECT(Rig.Bridge.Closed == 1);
+      if (Idle == VK_TIMEOUT)
+      {
+        EXPECT(Rig.Gpu.Leaked().size() == Opened);
+        EXPECT(GMockLog.back() == "Error: waiting for the device to idle: VkResult 2");
+      }
+      else
+      {
+        EXPECT(Rig.Gpu.Leaked().empty());
+      }
+    }
+  }
+
   /// A copy the GPU never finishes with keeps its slot, and the command pool
   /// its reacquire came from, while the other slots are freed.
   TEST(LeaksASlotThatNeverFinishes)
@@ -778,6 +820,17 @@ namespace
     // Two slots' image, memory and timeline are gone, and nothing else.
     EXPECT(Rig.Gpu.Leaked().size() == Opened - 6);
     EXPECT(GMockLog.back() == "Error: waiting for slot 0's last copy: VkResult 2");
+  }
+
+  TEST(FailsBeforeAndAfterClose)
+  {
+    Rig Rig;
+    EXPECT(Rig.Open());
+    Rig.Camera->Fail(TEXT("manual failure"));
+    EXPECT_STOPPED(Rig, "manual failure");
+    Rig.Camera->Close();
+    Rig.Camera->Fail(TEXT("failure after close"));
+    EXPECT(Rig.Bridge.Failures == std::vector<std::string>{"manual failure"});
   }
 
   TEST(DoesNothingOnceClosed)

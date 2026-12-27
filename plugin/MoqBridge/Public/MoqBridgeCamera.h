@@ -34,6 +34,10 @@ public:
   /// and captures nothing, and closing it again does nothing.
   virtual void Close() = 0;
 
+  /// Stop the source and report `Why` to the worker. Idempotent, and safe
+  /// after `Close`.
+  virtual void Fail(const FString &Why) = 0;
+
   /// Whether the bridge wants this camera's pictures now: render only if so.
   /// False once the camera has failed or closed. Game thread.
   virtual bool IsWanted() const = 0;

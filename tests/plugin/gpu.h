@@ -177,6 +177,8 @@ public:
   /// What Unreal tracks for its images; one it does not track is absent.
   std::map<VkImage, FVulkanImageLayout> Layouts;
   FVulkanCmdBuffer Active;
+  /// Make the manager's second active-buffer lookup return null.
+  bool bNullActiveCmdBuffer = false;
 
 private:
   void Run(GpuBatch &Batch, uint32_t Family);

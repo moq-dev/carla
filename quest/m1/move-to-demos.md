@@ -43,8 +43,4 @@ Public API: none. C ABI / wire: unchanged.
 
 ## Waiting
 
-- Maintainer (action): after `/quest/m0/vulkan-device-loss-and-capability-guards.md` lands, create `moq-dev/demos`, move `moq-dev/carla` (build scripts, `patches/`, `plugin/MoqBridge/`, and a single `include/carla_bridge.h`) alongside `moq-dev/moq`'s `demo/carla/` (`bridge/`, `sim/`, `web/`, and hosted demo deploy) against published `moq` crates/PyPI/npm packages, and verify one real `./build.sh` plus a live NVIDIA GPU session; verify by checking `gh repo view moq-dev/demos`, its consolidated CARLA tree on `main`, and recorded evidence of the GPU run (such as a linked PR or comment with the built image tag and live session result)
-
-## Related
-
-- [Fix MoqBridge device-loss teardown and lost-target reporting](/quest/m0/vulkan-device-loss-and-capability-guards.md) - land this last runtime fix before copying `plugin/MoqBridge/` and `patches/bridge-camera.patch` into `moq-dev/demos`
+- Maintainer (action): create `moq-dev/demos`, move `moq-dev/carla` (build scripts, `patches/`, `plugin/MoqBridge/`, and a single `include/carla_bridge.h`) alongside `moq-dev/moq`'s `demo/carla/` (`bridge/`, `sim/`, `web/`, and hosted demo deploy) against published `moq` crates/PyPI/npm packages, and verify one real `./build.sh` plus a live NVIDIA GPU session; verify by checking `gh repo view moq-dev/demos`, its consolidated CARLA tree on `main`, and recorded evidence of the GPU run (such as a linked PR or comment with the built image tag and live session result)

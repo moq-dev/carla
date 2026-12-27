@@ -237,7 +237,8 @@ namespace
       // encoder finds this device by them.
       const VkPhysicalDeviceIDPropertiesKHR &Ids = Device->GetDeviceIdProperties();
       const uint8 Unset[VK_UUID_SIZE] = {};
-      if (FMemory::Memcmp(Ids.deviceUUID, Unset, VK_UUID_SIZE) == 0)
+      if (FMemory::Memcmp(Ids.deviceUUID, Unset, VK_UUID_SIZE) == 0 ||
+          FMemory::Memcmp(Ids.driverUUID, Unset, VK_UUID_SIZE) == 0)
       {
         OutError = TEXT("the Vulkan device reports no UUID");
         return false;
@@ -311,39 +312,55 @@ namespace
         Api.Close(Source);
         Source = nullptr;
       }
+      const VkDevice Handle = Device->GetInstanceHandle();
+      bool bLeaked = false;
+      bool bDeviceIdle = false;
       if (bUnsignaledCopy)
       {
         // Rendering commands are flushed, so nothing else submits meanwhile.
-        Device->WaitUntilIdle();
-      }
-      const VkDevice Handle = Device->GetInstanceHandle();
-      bool bLeaked = false;
-      for (int32 Index = 0; Index < Slots.Num(); ++Index)
-      {
-        FSlot &Slot = Slots[Index];
-        const VkResult Result = WaitForCopy(Slot);
-        if (Result != VK_SUCCESS)
+        // A failed timeline signal means the device-wide wait is the only
+        // proof the copy finished. Do not use the signal again after it has
+        // established that proof.
+        const VkResult Result = VulkanRHI::vkDeviceWaitIdle(Handle);
+        if (Result == VK_SUCCESS || Result == VK_ERROR_DEVICE_LOST)
         {
-          UE_LOG(LogMoqBridge, Error, TEXT("waiting for slot %d's last copy: VkResult %d"), Index, int32(Result));
+          bDeviceIdle = true;
         }
-        if (Result != VK_SUCCESS && Result != VK_ERROR_DEVICE_LOST)
+        else
         {
-          // The GPU may still be using the slot, so leave it be. A lost device
-          // uses nothing.
+          UE_LOG(LogMoqBridge, Error, TEXT("waiting for the device to idle: VkResult %d"), int32(Result));
           bLeaked = true;
-          continue;
         }
-        if (Slot.Timeline != VK_NULL_HANDLE)
+      }
+      if (!bLeaked)
+      {
+        for (int32 Index = 0; Index < Slots.Num(); ++Index)
         {
-          VulkanRHI::vkDestroySemaphore(Handle, Slot.Timeline, nullptr);
-        }
-        if (Slot.Image != VK_NULL_HANDLE)
-        {
-          VulkanRHI::vkDestroyImage(Handle, Slot.Image, nullptr);
-        }
-        if (Slot.Memory != VK_NULL_HANDLE)
-        {
-          VulkanRHI::vkFreeMemory(Handle, Slot.Memory, nullptr);
+          FSlot &Slot = Slots[Index];
+          const VkResult Result = bDeviceIdle ? VK_SUCCESS : WaitForCopy(Slot);
+          if (Result != VK_SUCCESS)
+          {
+            UE_LOG(LogMoqBridge, Error, TEXT("waiting for slot %d's last copy: VkResult %d"), Index, int32(Result));
+          }
+          if (Result != VK_SUCCESS && Result != VK_ERROR_DEVICE_LOST)
+          {
+            // The GPU may still be using the slot, so leave it be. A lost device
+            // uses nothing.
+            bLeaked = true;
+            continue;
+          }
+          if (Slot.Timeline != VK_NULL_HANDLE)
+          {
+            VulkanRHI::vkDestroySemaphore(Handle, Slot.Timeline, nullptr);
+          }
+          if (Slot.Image != VK_NULL_HANDLE)
+          {
+            VulkanRHI::vkDestroyImage(Handle, Slot.Image, nullptr);
+          }
+          if (Slot.Memory != VK_NULL_HANDLE)
+          {
+            VulkanRHI::vkFreeMemory(Handle, Slot.Memory, nullptr);
+          }
         }
       }
       if (Pool != VK_NULL_HANDLE && !bLeaked)
@@ -393,6 +410,29 @@ namespace
                   Camera->Copy(Texture, Frame, TimestampUs);
                 });
           });
+    }
+
+    void Fail(const FString &Why) override
+    {
+      if (Source == nullptr)
+      {
+        return;
+      }
+      {
+        FScopeLock Scope(&ErrorLock);
+        if (!Error.IsEmpty())
+        {
+          return;
+        }
+        Error = Why;
+      }
+      bFailed.store(true, std::memory_order_release);
+      UE_LOG(LogMoqBridge, Error, TEXT("camera stopped: %s"), *Why);
+      // The worker would otherwise go on waiting for this camera's video.
+      if (Api.Fail(Source, TCHAR_TO_UTF8(*Why)) != 0)
+      {
+        UE_LOG(LogMoqBridge, Error, TEXT("reporting it: %s"), *Api.LastError());
+      }
     }
 
   private:
@@ -648,6 +688,11 @@ namespace
       // Again under the lock, which submits any upload opened until now: the
       // active command buffer has to follow it.
       CmdBuffer = Manager->GetActiveCmdBuffer();
+      if (CmdBuffer == nullptr)
+      {
+        OutError = TEXT("Unreal has no active command buffer");
+        return ECopy::Refused;
+      }
       if (!CmdBuffer->HasBegun())
       {
         OutError = TEXT("Unreal's active command buffer is not recording");
@@ -781,24 +826,6 @@ namespace
       Fail(Why);
     }
 
-    void Fail(const FString &Why)
-    {
-      {
-        FScopeLock Scope(&ErrorLock);
-        if (!Error.IsEmpty())
-        {
-          return;
-        }
-        Error = Why;
-      }
-      bFailed.store(true, std::memory_order_release);
-      UE_LOG(LogMoqBridge, Error, TEXT("camera stopped: %s"), *Why);
-      // The worker would otherwise go on waiting for this camera's video.
-      if (Api.Fail(Source, TCHAR_TO_UTF8(*Why)) != 0)
-      {
-        UE_LOG(LogMoqBridge, Error, TEXT("reporting it: %s"), *Api.LastError());
-      }
-    }
 
     const FApi &Api;
     FDeviceApi DeviceApi;

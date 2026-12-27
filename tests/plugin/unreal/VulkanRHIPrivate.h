@@ -16,6 +16,7 @@ void ZeroVulkanStruct(T &Struct, VkStructureType Type)
 namespace VulkanRHI
 {
   PFN_vkVoidFunction vkGetDeviceProcAddr(VkDevice Device, const char *Name);
+  VkResult vkDeviceWaitIdle(VkDevice Device);
   void vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice Device, VkPhysicalDeviceMemoryProperties *Out);
 
   VkResult vkCreateCommandPool(VkDevice Device, const VkCommandPoolCreateInfo *Info, const VkAllocationCallbacks *, VkCommandPool *Out);
@@ -125,7 +126,7 @@ public:
   /// Null between a submission and PrepareForNewActiveCommandBuffer.
   FVulkanCmdBuffer *GetActiveCmdBufferDirect();
   /// Submits a pending upload first.
-  FVulkanCmdBuffer *GetActiveCmdBuffer() { return GetActiveCmdBufferDirect(); }
+  FVulkanCmdBuffer *GetActiveCmdBuffer();
   void SubmitActiveCmdBuffer();
   void PrepareForNewActiveCommandBuffer();
 };
