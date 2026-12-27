@@ -44,9 +44,10 @@ robotics demo covering **drones, robots, and cars**.
   appliance mode until folded into `moq-dev/demos` and replaced. Stop polishing
   bash glue, preflight heuristics, and speculative recovery; touch it only to
   keep the demo healthy, track `moq`, or fix real GPU bugs.
-- **No expanding synthetic UE4/Vulkan mocks.** `tests/plugin/` already outweighs
+- **No speculative UE4/Vulkan mock growth.** `tests/plugin/` already outweighs
   the plugin and patches combined and cannot prove real UE4 builds or driver
-  behavior. Verify real changes on a real GPU instead.
+  behavior. Add only the minimal mock declarations and regression cases a real
+  plugin fix needs to compile; verify real changes on a real GPU.
 - **No CPU fallback, no idle burn.** Never fall back to `FPixelReader` CPU
   readbacks or burn GPU/CPU with zero subscribers.
 - **No CARLA 0.10 / UE5 rabbit hole.** A heavier Epic-gated Unreal fork moves
