@@ -198,7 +198,7 @@ diff --git a/Unreal/CarlaUE4/Plugins/Carla/Source/Carla/Sensor/SceneCaptureCamer
  void ASceneCaptureCamera::PostPhysTick(UWorld *World, ELevelTick TickType, float DeltaSeconds)
  {
    TRACE_CPUPROFILER_EVENT_SCOPE(ASceneCaptureCamera::PostPhysTick);
-@@ -62,6 +124,32 @@
+@@ -62,6 +124,33 @@
        TRACE_CPUPROFILER_EVENT_SCOPE_TEXT(*ProfilerText);
      }
    );
@@ -220,6 +220,7 @@ diff --git a/Unreal/CarlaUE4/Plugins/Carla/Source/Carla/Sensor/SceneCaptureCamer
 +    if (CaptureRenderTarget == nullptr)
 +    {
 +      UE_LOG(LogCarla, Error, TEXT("MoQ bridge camera for %s stopped: it lost its render target"), *BridgeStream);
++      Bridge->Fail(TEXT("the camera lost its render target"));
 +      CloseBridge();
 +      return;
 +    }

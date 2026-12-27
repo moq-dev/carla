@@ -397,6 +397,31 @@ namespace VulkanRHI
     return nullptr;
   }
 
+  VkResult vkDeviceWaitIdle(VkDevice)
+  {
+    const VkResult Result = GGpu->Fault("vkDeviceWaitIdle");
+    if (Result == VK_ERROR_DEVICE_LOST)
+    {
+      for (VkQueue Queue : {&GGpu->Graphics, &GGpu->Encoder})
+      {
+        for (const GpuBatch &Batch : Queue->Batches)
+        {
+          for (GpuObject *Object : Batch.Uses)
+          {
+            --Object->InFlight;
+          }
+        }
+        Queue->Batches.clear();
+      }
+      return Result;
+    }
+    if (Result != VK_SUCCESS)
+    {
+      return Result;
+    }
+    return GGpu->Drain(&GGpu->Graphics) ? VK_SUCCESS : VK_TIMEOUT;
+  }
+
   void vkGetPhysicalDeviceMemoryProperties(VkPhysicalDevice, VkPhysicalDeviceMemoryProperties *Out)
   {
     *Out = GGpu->Memory;
@@ -666,6 +691,11 @@ FVulkanImageLayout *FVulkanLayoutManager::GetFullLayout(VkImage Image)
 FVulkanCmdBuffer *FVulkanCommandBufferManager::GetActiveCmdBufferDirect()
 {
   return GGpu->Active.Handle == nullptr ? nullptr : &GGpu->Active;
+}
+
+FVulkanCmdBuffer *FVulkanCommandBufferManager::GetActiveCmdBuffer()
+{
+  return GGpu->bNullActiveCmdBuffer ? nullptr : GetActiveCmdBufferDirect();
 }
 
 void FVulkanCommandBufferManager::SubmitActiveCmdBuffer()
