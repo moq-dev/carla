@@ -30,14 +30,20 @@ real `./build.sh` + live NVIDIA GPU session):
 1. Prepend a `> [!WARNING]` archival notice to `README.md` pointing readers and
    links to `moq-dev/demos` (matching `moq-dev/moq-ingest`), keeping existing
    source and patch files in place for historical reference.
-2. Delete the remaining `quest/` files once this PR lands, and archive
-   `moq-dev/carla` on GitHub as a maintainer follow-up.
+2. Delete the remaining `quest/` files in the same PR so nothing stale remains
+   once the repository becomes read-only, leaving only the GitHub archive as a
+   maintainer follow-up.
+
+Known script issues dropped from this repository's backlog to handle or accept
+during the move: `compile.sh:38-43` (`stage()` re-wipes `$carla/Build` on retry
+after an interrupted rebuild) and `limits.sh:20-29` (`BUILD_MEMORY=0` passes
+`numfmt` as unlimited memory to Podman).
 
 Public API: none. C ABI / wire: unchanged.
 
 ## Waiting
 
-- Maintainer (action): create `moq-dev/demos`, move `moq-dev/carla` (build scripts, `patches/`, `plugin/MoqBridge/`, and a single `include/carla_bridge.h`) alongside `moq-dev/moq`'s `demo/carla/` (`bridge/`, `sim/`, `web/`, and hosted demo deploy) against published `moq` crates/PyPI/npm packages, and verify one real `./build.sh` plus a live NVIDIA GPU session; verify by checking `gh repo view moq-dev/demos` and its consolidated CARLA tree on `main`
+- Maintainer (action): after `/quest/m0/vulkan-device-loss-and-capability-guards.md` lands, create `moq-dev/demos`, move `moq-dev/carla` (build scripts, `patches/`, `plugin/MoqBridge/`, and a single `include/carla_bridge.h`) alongside `moq-dev/moq`'s `demo/carla/` (`bridge/`, `sim/`, `web/`, and hosted demo deploy) against published `moq` crates/PyPI/npm packages, and verify one real `./build.sh` plus a live NVIDIA GPU session; verify by checking `gh repo view moq-dev/demos`, its consolidated CARLA tree on `main`, and recorded evidence of the GPU run (such as a linked PR or comment with the built image tag and live session result)
 
 ## Related
 
