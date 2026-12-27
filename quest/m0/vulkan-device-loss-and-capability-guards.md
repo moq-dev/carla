@@ -51,9 +51,11 @@ the worker fails cleanly instead of stalling, and guard against a zero
     `carla_bridge_abi_version` symbol check at `MoqBridgeCamera.cpp:96`).
     `FDeviceApi::Load` and `CreateSlot` already refuse unsupported devices on
     this NVIDIA-only demo.
-- **Offline mock-RHI tests (`tests/plugin/`)**:
-  - Model `VulkanRHI::vkDeviceWaitIdle` and null `GetActiveCmdBuffer()` in
-    `tests/plugin/unreal/VulkanRHIPrivate.h` and `tests/plugin/gpu.{h,cpp}`.
+- **Minimal offline mock-RHI tests (`tests/plugin/`)**:
+  - Add only the minimal mock hooks needed to cover these four fixes
+    (`VulkanRHI::vkDeviceWaitIdle` and null `GetActiveCmdBuffer()` in
+    `tests/plugin/unreal/VulkanRHIPrivate.h` and `tests/plugin/gpu.{h,cpp}`) —
+    do not expand the synthetic UE4/Vulkan mock beyond these regressions.
   - Add tests in `tests/plugin/plugin.test.cpp` covering `bUnsignaledCopy`
     teardown on `VK_SUCCESS`, `VK_ERROR_DEVICE_LOST`, and another `VkResult`
     (verifying safe slot and pool leaking), `IMoqBridgeCamera::Fail()` before
