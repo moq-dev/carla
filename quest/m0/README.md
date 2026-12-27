@@ -1,7 +1,7 @@
-# GPU bridge safety, CI checks, and build velocity
+# Runtime bridge safety
 
 ## Goal
 
-Harden the Unreal Vulkan/FFI bridge boundary, add offline C/C++ and mock-RHI CI
-checks, and cut incremental build times by caching CARLA stages and adding a
-bridge-only fast path.
+Land the remaining Vulkan device-loss and lost-target runtime fixes in
+`plugin/MoqBridge` and `patches/bridge-camera.patch` ahead of moving CARLA into
+`moq-dev/demos`.
