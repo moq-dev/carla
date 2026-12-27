@@ -1,6 +1,6 @@
-# Latency and developer DX
+# Move to moq-dev/demos
 
 ## Goal
 
-Eliminate avoidable tick RPC wait latency and remove setup, hardware-sizing,
-and documentation traps for fresh GPU hosts.
+Consolidate CARLA with the other MoQ demos in `moq-dev/demos` and archive this
+repository.
